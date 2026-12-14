@@ -74,7 +74,7 @@ supabase functions deploy daily-tracking-reminder
 
 Deploy from the repo root so the CLI applies `supabase/config.toml` and bundles `supabase/functions/_shared/`.
 
-The functions read their admin key from `SUPABASE_SECRET_KEYS`, which Supabase injects, and fall back to the legacy `SUPABASE_SERVICE_ROLE_KEY`. Both reminder functions run with `verify_jwt = false` and only accept a caller that sends one of those keys in the `apikey` header.
+The functions read their admin key from `SUPABASE_SECRET_KEYS`, which Supabase injects, and fall back to the legacy `SUPABASE_SERVICE_ROLE_KEY`. They run with `verify_jwt = false` and only accept a caller that sends one of those keys in the `apikey` header.
 
 Run the function tests with `deno test supabase/functions/`.
 

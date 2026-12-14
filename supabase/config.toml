@@ -5,3 +5,6 @@ verify_jwt = false
 
 [functions.booth-rent-reminder]
 verify_jwt = false
+
+[functions.tax-estimate]
+verify_jwt = false
