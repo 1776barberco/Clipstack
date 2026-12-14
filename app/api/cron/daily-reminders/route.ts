@@ -19,16 +19,28 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Missing Supabase config' }, { status: 500 })
   }
 
+  // The secret API keys go on apikey only. The legacy service_role key is a JWT and is also
+  // sent as a bearer token, which the function's verify_jwt check needs until it is redeployed.
+  const isLegacyJwt = supabaseServiceKey.split('.').length === 3
+
   try {
     const response = await fetch(`${supabaseUrl}/functions/v1/daily-tracking-reminder`, {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${supabaseServiceKey}`,
+        'apikey': supabaseServiceKey,
+        ...(isLegacyJwt && { 'Authorization': `Bearer ${supabaseServiceKey}` }),
         'Content-Type': 'application/json',
       },
     })
 
     const data = await response.json()
+
+    if (!response.ok) {
+      return NextResponse.json(
+        { error: 'Reminder function failed', status: response.status, result: data },
+        { status: 502 }
+      )
+    }
 
     return NextResponse.json({
       ok: true,

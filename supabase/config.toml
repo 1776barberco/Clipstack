@@ -1,0 +1,10 @@
+# These functions are called by the server with a Supabase secret key, which is not a JWT.
+# They check the key themselves (functions/_shared/service-keys.ts).
+[functions.daily-tracking-reminder]
+verify_jwt = false
+
+[functions.booth-rent-reminder]
+verify_jwt = false
+
+[functions.tax-estimate]
+verify_jwt = false
