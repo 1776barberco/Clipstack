@@ -67,11 +67,21 @@ supabase functions deploy tax-estimate
 
 # Booth rent reminder function
 supabase functions deploy booth-rent-reminder
+
+# Daily tracking reminder function
+supabase functions deploy daily-tracking-reminder
 ```
+
+Deploy from the repo root so the CLI applies `supabase/config.toml` and bundles `supabase/functions/_shared/`.
+
+The functions read their admin key from `SUPABASE_SECRET_KEYS`, which Supabase injects, and fall back to the legacy `SUPABASE_SERVICE_ROLE_KEY`. Both reminder functions run with `verify_jwt = false` and only accept a caller that sends one of those keys in the `apikey` header.
+
+Run the function tests with `deno test supabase/functions/`.
 
 ### 6. Set up Cron Jobs
 
-Run the SQL in `supabase/migrations/004_cron_jobs.sql` to set up automated reminders.
+- `daily-tracking-reminder` is called every hour by the Vercel cron in `vercel.json`, through `/api/cron/daily-reminders`. The route sends the app's `SUPABASE_SERVICE_ROLE_KEY`, which can hold a secret key or the legacy `service_role` key. `proxy.ts` currently redirects that path to `/login`, so the cron does not reach the function.
+- `booth-rent-reminder` has a commented `pg_cron` example in section 8 of `supabase/migrations/20260226000000_complete_setup.sql`. With a secret key, send it in an `apikey` header read from Vault instead of the `Authorization` header shown there.
 
 ## Database Schema
 
