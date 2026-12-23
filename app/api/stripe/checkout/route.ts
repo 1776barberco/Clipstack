@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
+import type Stripe from 'stripe'
 import { getStripe, isTestMode } from '@/lib/stripe'
 
 export const dynamic = 'force-dynamic'
@@ -38,6 +39,28 @@ async function getOrCreatePrice(): Promise<string> {
   return price.id
 }
 
+// A subscription in one of these states is still being billed, or will be once the card works again.
+const BILLED_STATUSES = ['active', 'trialing', 'past_due', 'unpaid']
+
+// Stripe is asked as well as the database, because the database only knows about a new
+// subscription after its webhook has arrived.
+async function hasBilledSubscription(stripe: Stripe, email: string, userId: string) {
+  const customers = await stripe.customers.list({ email, limit: 100 })
+  for (const customer of customers.data) {
+    const subscriptions = await stripe.subscriptions.list({ customer: customer.id, status: 'all', limit: 100 })
+    if (subscriptions.data.some((sub) => sub.metadata?.user_id === userId && BILLED_STATUSES.includes(sub.status))) return true
+  }
+  return false
+}
+
+// A second open checkout page could still be paid after the first one.
+async function closeOpenCheckouts(stripe: Stripe, email: string, userId: string) {
+  const sessions = await stripe.checkout.sessions.list({ customer_details: { email }, status: 'open', limit: 100 })
+  for (const session of sessions.data) {
+    if (session.metadata?.user_id === userId) await stripe.checkout.sessions.expire(session.id)
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const stripe = await getStripe()
@@ -59,6 +82,23 @@ export async function POST(request: NextRequest) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
       return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
+    }
+
+    const { data: existing, error: existingError } = await supabase
+      .from('subscriptions')
+      .select('status, stripe_subscription_id')
+      .eq('user_id', user.id)
+      .maybeSingle()
+    if (existingError) throw new Error(existingError.message)
+
+    const alreadyBilled =
+      (existing?.stripe_subscription_id && BILLED_STATUSES.includes(existing.status)) ||
+      (user.email && await hasBilledSubscription(stripe, user.email, user.id))
+    if (alreadyBilled) {
+      return NextResponse.json(
+        { error: 'You already have AI Coach Pro. Open Settings to manage your subscription or update your card.' },
+        { status: 409 }
+      )
     }
 
     const body = await request.json().catch(() => ({})) as { promoCode?: string }
@@ -86,6 +126,8 @@ export async function POST(request: NextRequest) {
 
     const priceId = await getOrCreatePrice()
     const origin = request.nextUrl.origin
+
+    if (user.email) await closeOpenCheckouts(stripe, user.email, user.id)
 
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
