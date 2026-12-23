@@ -119,6 +119,7 @@ export function QuickIncomeEntry() {
       console.error(`${isNegative ? 'Expense' : 'Income'} insert error:`, error)
       toast.error(`Failed to add ${isNegative ? 'expense' : 'income'}: ${error.message || 'Unknown error'}`)
     } else {
+      window.dispatchEvent(new Event('income-updated'))
       toast.success(isNegative ? 'Expense recorded!' : 'Income added!')
       setAmount('')
       setSource('')

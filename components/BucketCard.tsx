@@ -151,6 +151,7 @@ export function BucketCard({ bucket, balance, totalBalance, onExpenseAdded }: Bu
     if (error) {
       toast.error('Failed to add expense')
     } else {
+      window.dispatchEvent(new Event('expenses-updated'))
       toast.success(`Expense added to ${bucket.name}!`)
       setExpenseAmount('')
       setExpenseDescription('')

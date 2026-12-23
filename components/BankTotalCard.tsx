@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect } from 'react'
 import { useAuthContext } from '@/providers/AuthProvider'
 import { useProfile } from '@/hooks/useProfile'
 import { useBankAccounts } from '@/hooks/useBankAccounts'
@@ -11,8 +12,18 @@ import { formatCurrency } from '@/lib/utils'
 export function BankTotalCard() {
   const { user } = useAuthContext()
   const { profile, loading: profileLoading } = useProfile(user?.id)
-  const { accounts, loading: accountsLoading, getTotalStartingBalance } = useBankAccounts(user?.id)
+  const { accounts, loading: accountsLoading, getTotalStartingBalance, getTotalBalance, refetch } = useBankAccounts(user?.id)
   const { accounts: plaidAccounts, loading: plaidLoading } = usePlaidConnections(user?.id)
+
+  useEffect(() => {
+    const refresh = () => { void refetch() }
+    window.addEventListener('income-updated', refresh)
+    window.addEventListener('expenses-updated', refresh)
+    return () => {
+      window.removeEventListener('income-updated', refresh)
+      window.removeEventListener('expenses-updated', refresh)
+    }
+  }, [refetch])
 
   const loading = profileLoading || accountsLoading || plaidLoading
 
@@ -35,11 +46,11 @@ export function BankTotalCard() {
     return sum + Number(account.current_balance ?? account.available_balance ?? 0)
   }, 0)
 
-  const spendableTotal = plaidAccounts.length > 0 ? plaidAvailableTotal : startingBalance
+  const manualTotal = accounts.length > 0 ? getTotalBalance() : startingBalance
+  const spendableTotal = plaidAccounts.length > 0 ? plaidAvailableTotal : manualTotal
   const isOverdrawn = spendableTotal < 0
 
-  // Don't show if user hasn't set a starting balance or connected bank accounts
-  if (startingBalance === 0 && plaidAccounts.length === 0) {
+  if (accounts.length === 0 && startingBalance === 0 && plaidAccounts.length === 0) {
     return null
   }
 
