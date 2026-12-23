@@ -60,6 +60,9 @@ async function syncItem(supabase: SupabaseClient, userId: string, item: { id: st
     cursor = response.data.next_cursor
   }
 
+  // Saves accounts opened since the last sync, so that their transactions are not skipped below.
+  const refreshedAccounts = await refreshAccountBalances(supabase, userId, item)
+
   const allTransactions = [...added, ...modified]
   const plaidAccountIds = Array.from(new Set(allTransactions.map((transaction) => transaction.account_id)))
 
@@ -122,8 +125,6 @@ async function syncItem(supabase: SupabaseClient, userId: string, item: { id: st
 
     if (deleteError) throw deleteError
   }
-
-  const refreshedAccounts = await refreshAccountBalances(supabase, userId, item)
 
   const { error: itemError } = await supabase
     .from('plaid_items')
