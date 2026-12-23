@@ -39,6 +39,47 @@ async function refreshAccountBalances(supabase: SupabaseClient, userId: string, 
   return accounts.length
 }
 
+// When a pending transaction posts, Plaid removes it and sends a new one with a new id. The review
+// moves to the new one, or the user would be asked again and the money would be counted twice.
+async function carryOverReviews(supabase: SupabaseClient, transactions: Transaction[]) {
+  const postedByPendingId = new Map(transactions.flatMap((transaction) =>
+    transaction.pending_transaction_id ? [[transaction.pending_transaction_id, transaction.transaction_id] as const] : []))
+  if (!postedByPendingId.size) return
+
+  const { data: reviewed, error: reviewedError } = await supabase
+    .from('plaid_transactions')
+    .select('id, plaid_transaction_id, transaction_type, review_status, income_entry_id, expense_id, matched_bucket_id, assignment_note, assigned_at')
+    .in('plaid_transaction_id', Array.from(postedByPendingId.keys()))
+    .neq('review_status', 'needs_review')
+
+  if (reviewedError) throw reviewedError
+
+  for (const { id: pendingId, plaid_transaction_id: pendingPlaidId, ...review } of reviewed ?? []) {
+    const { data: posted, error: postedError } = await supabase
+      .from('plaid_transactions')
+      .select('id')
+      .eq('plaid_transaction_id', postedByPendingId.get(pendingPlaidId)!)
+      .single()
+
+    if (postedError) throw postedError
+
+    const { error: allocationsError } = await supabase
+      .from('plaid_transaction_allocations')
+      .update({ plaid_transaction_id: posted.id })
+      .eq('plaid_transaction_id', pendingId)
+
+    if (allocationsError) throw allocationsError
+
+    const { error: reviewError } = await supabase
+      .from('plaid_transactions')
+      .update(review)
+      .eq('id', posted.id)
+      .eq('review_status', 'needs_review')
+
+    if (reviewError) throw reviewError
+  }
+}
+
 async function syncItem(supabase: SupabaseClient, userId: string, item: { id: string; access_token: string; transactions_cursor: string | null }) {
   let cursor = item.transactions_cursor ?? undefined
   let hasMore = true
@@ -112,6 +153,8 @@ async function syncItem(supabase: SupabaseClient, userId: string, item: { id: st
       .upsert(transactionRows, { onConflict: 'plaid_transaction_id' })
 
     if (upsertError) throw upsertError
+
+    await carryOverReviews(supabase, allTransactions)
   }
 
   if (removed.length) {

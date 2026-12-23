@@ -492,6 +492,11 @@ export interface Database {
           raw: Json
           ignored: boolean
           matched_bucket_id: string | null
+          review_status: 'needs_review' | 'assigned' | 'ignored'
+          income_entry_id: string | null
+          expense_id: string | null
+          assignment_note: string | null
+          assigned_at: string | null
           created_at: string
           updated_at: string
         }
@@ -521,6 +526,11 @@ export interface Database {
           raw?: Json
           ignored?: boolean
           matched_bucket_id?: string | null
+          review_status?: 'needs_review' | 'assigned' | 'ignored'
+          income_entry_id?: string | null
+          expense_id?: string | null
+          assignment_note?: string | null
+          assigned_at?: string | null
           created_at?: string
           updated_at?: string
         }
@@ -550,8 +560,49 @@ export interface Database {
           raw?: Json
           ignored?: boolean
           matched_bucket_id?: string | null
+          review_status?: 'needs_review' | 'assigned' | 'ignored'
+          income_entry_id?: string | null
+          expense_id?: string | null
+          assignment_note?: string | null
+          assigned_at?: string | null
           created_at?: string
           updated_at?: string
+        }
+        Relationships: []
+      }
+      plaid_transaction_allocations: {
+        Row: {
+          id: string
+          user_id: string
+          plaid_transaction_id: string
+          bucket_id: string
+          amount: number
+          allocation_type: 'income_split' | 'expense_withdrawal'
+          income_entry_id: string | null
+          expense_id: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          plaid_transaction_id: string
+          bucket_id: string
+          amount: number
+          allocation_type: 'income_split' | 'expense_withdrawal'
+          income_entry_id?: string | null
+          expense_id?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          plaid_transaction_id?: string
+          bucket_id?: string
+          amount?: number
+          allocation_type?: 'income_split' | 'expense_withdrawal'
+          income_entry_id?: string | null
+          expense_id?: string | null
+          created_at?: string
         }
         Relationships: []
       }

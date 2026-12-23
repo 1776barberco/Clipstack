@@ -1,0 +1,58 @@
+import type { PGlite } from '@electric-sql/pglite'
+import { NextRequest } from 'next/server'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { ANN, createDatabase } from './helpers/db'
+import { fakeSupabase } from './helpers/supabase'
+
+let db: PGlite
+const plaid = vi.hoisted(() => ({ transactionsSync: vi.fn(), accountsBalanceGet: vi.fn() }))
+
+vi.mock('@/lib/plaid', () => ({ assertPlaidConfigured: () => undefined, plaidClient: plaid }))
+vi.mock('@/lib/supabase/server', () => ({ createClient: async () => fakeSupabase(db, { role: 'authenticated', userId: ANN }) }))
+
+const { POST } = await import('@/app/api/plaid/sync/route')
+
+const sync = () => POST(new NextRequest('https://tipjars.test/api/plaid/sync', { method: 'POST', body: '{}' }))
+
+const account = (id: string) => ({ account_id: id, name: id, type: 'depository', balances: { current: 10, available: 10 } })
+
+const transaction = (id: string, extra: object) => ({
+  transaction_id: id, account_id: 'account', amount: 25, date: '2026-12-01', name: 'Supplies', pending: false, ...extra,
+})
+const page = (added: object[], removed: string[] = []) => ({
+  data: { added, modified: [], removed: removed.map((transaction_id) => ({ transaction_id })), has_more: false, next_cursor: 'next' },
+})
+
+const stored = async () =>
+  (await db.query('SELECT plaid_transaction_id, review_status, expense_id FROM plaid_transactions')).rows
+
+beforeEach(async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  plaid.accountsBalanceGet.mockResolvedValue({ data: { accounts: [account('account')] } })
+  db = await createDatabase()
+  await db.query(`
+    WITH item AS (INSERT INTO plaid_items (user_id, plaid_item_id, access_token) VALUES ($1, 'item', 'fake') RETURNING id)
+    INSERT INTO plaid_accounts (user_id, plaid_item_id, plaid_account_id, name) SELECT $1, id, 'account', 'Checking' FROM item`, [ANN])
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('pending-1', { pending: true })]))
+  await sync()
+})
+
+it('does not ask again for a transaction that was assigned while it was pending', async () => {
+  const { rows: [jar] } = await db.query<{ id: string }>(`INSERT INTO bucket_configs (user_id, name, percentage) VALUES ($1, 'Supplies', 100) RETURNING id`, [ANN])
+  const { rows: [pending] } = await db.query<{ id: string }>('SELECT id FROM plaid_transactions')
+  await db.query('SELECT assign_plaid_expense_to_bucket($1, $2, $3)', [ANN, pending.id, jar.id])
+  const { rows: [expense] } = await db.query<{ id: string }>('SELECT id FROM expenses')
+
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('posted-1', { pending_transaction_id: 'pending-1' })], ['pending-1']))
+  expect((await sync()).status).toBe(200)
+
+  expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'assigned', expense_id: expense.id }])
+  expect((await db.query('SELECT amount FROM plaid_transaction_allocations')).rows).toEqual([{ amount: 25 }])
+})
+
+it('leaves a posted transaction for review when the pending one was never reviewed', async () => {
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('posted-1', { pending_transaction_id: 'pending-1' })], ['pending-1']))
+  await sync()
+
+  expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
+})
