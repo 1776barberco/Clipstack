@@ -8,7 +8,7 @@ export default function OfflinePage() {
       <div className="text-center">
         <h1 className="mb-4 text-4xl font-bold">You&apos;re Offline</h1>
         <p className="mb-8 text-muted-foreground">
-          Don&apos;t worry! Your changes are saved and will sync when you&apos;re back online.
+          You need to be online to save changes. Reconnect and check recent transactions before trying again.
         </p>
         <Link
           href="/"

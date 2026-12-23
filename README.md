@@ -11,7 +11,7 @@ A Next.js 14+ PWA for barbers and beauty professionals to manage irregular incom
 - 📈 Weekly Income Charts
 - 🏠 Booth Rent Reminders
 - 💵 Quarterly Tax Estimates
-- ⚡ Offline Support with Queue/Sync
+- ⚡ Connection status indicator
 - 📱 PWA - Install on Home Screen
 
 ## Tech Stack
@@ -128,12 +128,11 @@ Default allocation (customizable):
 - **Savings** (15%) - Emergency fund, goals
 - **Fun** (10%) - Personal spending
 
-## Offline Support
+## Offline use
 
-The app uses a queue-based system:
-1. Actions are queued in localStorage when offline
-2. Automatic sync when connection restored
-3. Visual indicator of sync status
+The app shows when you lose your connection. You must be online to save income or expenses.
+The entry forms do not queue offline changes. After reconnecting, check recent transactions
+before retrying a save.
 
 ## License
 

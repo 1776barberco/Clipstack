@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { supabase, DEMO_MODE, DEMO_USER } from '@/lib/supabase/client'
 import { toast } from 'sonner'
 import { startOfWeek, format, subWeeks } from 'date-fns'
-import { weeklyTotals } from '@/lib/weekly-totals'
+import { recentEntries, weeklyTotals } from '@/lib/weekly-totals'
 
 export type Expense = {
   id: string
@@ -17,6 +17,8 @@ export type Expense = {
   updated_at: string
   bucket_name?: string
 }
+
+type ExpenseRow = Expense & { bucket_configs: { name: string } | null }
 
 interface WeeklyExpenses {
   weekStart: string
@@ -96,23 +98,21 @@ export function useExpenses(userId: string | undefined) {
 
     const fetchExpenses = async () => {
       try {
-        const { data, error } = await supabase
+        const data = await recentEntries<ExpenseRow>(supabase
           .from('expenses')
           .select(`
-            *,
-            bucket_configs!left(name)
+            id, user_id, bucket_id, account_id, amount, description, category,
+            entry_date, created_at, updated_at, bucket_configs!left(name)
           `)
           .eq('user_id', userId)
           .order('entry_date', { ascending: false })
-          .limit(100)
+          .order('id', { ascending: false }))
 
-        if (error) throw error
-        
-        const formattedData = (data || []).map((expense: Record<string, unknown> & { bucket_configs?: { name?: string } }) => ({
+        const formattedData = data.map(expense => ({
           ...expense,
           bucket_name: expense.bucket_id ? (expense.bucket_configs?.name || 'Unknown Jar') : 'Bank Total'
         }))
-        
+
         setExpenses(formattedData)
         calculateWeeklyExpenses(formattedData)
       } catch (err) {

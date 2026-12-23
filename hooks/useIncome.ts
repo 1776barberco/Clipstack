@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { supabase, DEMO_MODE, DEMO_USER } from '@/lib/supabase/client'
 import { toast } from 'sonner'
 import { startOfWeek, format, subWeeks } from 'date-fns'
-import { weeklyTotals } from '@/lib/weekly-totals'
+import { recentEntries, weeklyTotals } from '@/lib/weekly-totals'
 
 type IncomeEntry = {
   id: string
@@ -88,16 +88,15 @@ export function useIncome(userId: string | undefined) {
 
     const fetchIncome = async () => {
       try {
-        const { data, error } = await supabase
+        const data = await recentEntries<IncomeEntry>(supabase
           .from('income_entries')
-          .select('*')
+          .select('id, user_id, amount, source, notes, entry_date, account_id, created_at, updated_at')
           .eq('user_id', userId)
           .order('entry_date', { ascending: false })
-          .limit(100)
+          .order('id', { ascending: false }))
 
-        if (error) throw error
-        setEntries((data as IncomeEntry[]) || [])
-        calculateWeeklyIncome((data as IncomeEntry[]) || [])
+        setEntries(data)
+        calculateWeeklyIncome(data)
       } catch (err) {
         setError(err as Error)
       } finally {

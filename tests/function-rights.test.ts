@@ -40,6 +40,16 @@ it('keeps the weekly summary views internal', async () => {
   expect(rows).toEqual([{ anon: false, authenticated: false }])
 })
 
+it('leaves streaks and milestones to the app on a fresh database', async () => {
+  const { rows } = await db.query(`
+    SELECT to_regprocedure('public.update_user_streak(uuid)') AS streak,
+      to_regclass('public.milestone_events') AS milestones,
+      EXISTS (SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'profiles'
+          AND column_name IN ('current_streak', 'longest_streak', 'last_streak_week')) AS columns`)
+  expect(rows).toEqual([{ streak: null, milestones: null, columns: false }])
+})
+
 describe('a signed-in user', () => {
   it('has income split into jars and added to the bank balance', async () => {
     expect(await jarBalances(db, ANN)).toEqual({ Rent: 100 })
@@ -97,9 +107,7 @@ describe('a signed-in user', () => {
     expect((await db.query('SELECT amount FROM expenses')).rows).toEqual([{ amount: 20 }])
   })
 
-  it('can update the streak and read the score', async () => {
-    await queryAs(db, ann, 'SELECT update_user_streak($1)', [ANN])
-    expect((await db.query('SELECT current_streak FROM profiles WHERE id = $1', [ANN])).rows).toEqual([{ current_streak: 1 }])
+  it('can read the score', async () => {
     expect(await queryAs(db, ann, 'SELECT get_stability_score($1) AS score', [ANN])).toEqual([{ score: 50 }])
   })
 })
