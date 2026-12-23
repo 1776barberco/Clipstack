@@ -1,7 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite'
 import { NextRequest } from 'next/server'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { ANN, createDatabase } from './helpers/db'
+import { ANN, addJar, createDatabase, jarBalances } from './helpers/db'
 import { fakeSupabase } from './helpers/supabase'
 
 let db: PGlite
@@ -55,4 +55,32 @@ it('leaves a posted transaction for review when the pending one was never review
   await sync()
 
   expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
+})
+
+it('asks again when an assigned expense posts with another amount, and takes the old amount back', async () => {
+  const jar = await addJar(db, ANN, 'Supplies', 100)
+  const { rows: [pending] } = await db.query<{ id: string }>('SELECT id FROM plaid_transactions')
+  await db.query('SELECT assign_plaid_expense_to_bucket($1, $2, $3)', [ANN, pending.id, jar])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: -25 })
+
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('posted-1', { amount: 30, pending_transaction_id: 'pending-1' })], ['pending-1']))
+  expect((await sync()).status).toBe(200)
+
+  expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
+  expect((await db.query('SELECT id FROM plaid_transaction_allocations')).rows).toEqual([])
+})
+
+it('asks again when assigned income posts with another amount, and takes the old deposits back', async () => {
+  const jar = await addJar(db, ANN, 'Rent', 100)
+  await db.query(`UPDATE plaid_transactions SET amount = -40, transaction_type = 'income'`)
+  const { rows: [pending] } = await db.query<{ id: string }>('SELECT id FROM plaid_transactions')
+  await db.query('SELECT assign_plaid_income_to_buckets($1, $2, $3)', [ANN, pending.id, JSON.stringify({ [jar]: 40 })])
+
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('posted-1', { amount: -35, pending_transaction_id: 'pending-1' })], ['pending-1']))
+  expect((await sync()).status).toBe(200)
+
+  expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
+  expect((await db.query('SELECT id FROM income_entries')).rows).toEqual([])
+  expect(await jarBalances(db, ANN)).toEqual({ Rent: 0 })
 })
