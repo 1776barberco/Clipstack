@@ -85,3 +85,46 @@ it('honors an explicit jar, rejects another user’s jar and still pays an unlin
     { amount: 20, bucket_id: null }, { amount: 50, bucket_id: jar },
   ])
 })
+
+const rent = async (funding: number) => {
+  const [bill] = await query(`INSERT INTO upcoming_bills(user_id, name, amount, due_date, is_recurring, recurring_interval)
+    VALUES ($1, 'Rent', 50, '2030-01-31', true, 'monthly') RETURNING id, linked_bucket_id`, ANN)
+  if (funding) await query('SELECT split_income_entry($1, $2)', await tip(), { [bill.linked_bucket_id]: funding })
+  return bill
+}
+
+it.each([0, 30, 49.99, 50])('uses the linked jar only when fully funded (%s of 50)', async funding => {
+  const bill = await rent(funding)
+  const { markAsPaid } = useUpcomingBills(ANN)
+  expect((await markAsPaid(bill.id)).error).toBeNull()
+  expect((await markAsPaid(bill.id)).error).not.toBeNull()
+  expect((await jarBalances(db, ANN))['Bill: Rent']).toBe(funding === 50 ? 0 : funding)
+  expect(await query('SELECT amount, bucket_id FROM expenses')).toEqual([
+    { amount: 50, bucket_id: funding === 50 ? bill.linked_bucket_id : null },
+  ])
+  expect(await query("SELECT due_date FROM upcoming_bills WHERE status = 'pending'")).toEqual([{ due_date: '2030-02-28' }])
+})
+
+it.each(['jar', 'Insights'])('keeps the same payment from debiting a jar twice, %s first', async first => {
+  const bill = await rent(50)
+  const { markAsPaid } = useUpcomingBills(ANN)
+  const payJar = () => POST(new NextRequest('https://tipjars.test/api/jars/mark-paid', {
+    method: 'POST', body: JSON.stringify({ bucketId: bill.linked_bucket_id, dueDate: '2030-01-31' }),
+  }))
+  if (first === 'jar') expect((await payJar()).ok).toBe(true)
+  expect((await markAsPaid(bill.id)).error).toBeNull()
+  expect((await payJar()).ok).toBe(false)
+  expect((await markAsPaid(bill.id)).error).not.toBeNull()
+  expect((await jarBalances(db, ANN))['Bill: Rent']).toBe(0)
+  expect(await query('SELECT amount, bucket_id FROM expenses')).toEqual([
+    { amount: 50, bucket_id: first === 'jar' ? null : bill.linked_bucket_id },
+  ])
+  expect(await query("SELECT amount FROM bucket_transactions WHERE type = 'withdrawal'")).toEqual(first === 'jar' ? [{ amount: 50 }] : [])
+})
+
+it('charges the chosen jar even when the linked jar is short', async () => {
+  const bill = await rent(30)
+  expect((await useUpcomingBills(ANN).markAsPaid(bill.id, jar)).error).toBeNull()
+  expect(await jarBalances(db, ANN)).toEqual({ Tips: 20, 'Bill: Rent': 30 })
+  expect(await query('SELECT amount, bucket_id FROM expenses')).toEqual([{ amount: 50, bucket_id: jar }])
+})
