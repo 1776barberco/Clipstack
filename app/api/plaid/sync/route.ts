@@ -41,6 +41,11 @@ async function refreshAccountBalances(supabase: SupabaseClient, userId: string, 
 
 const FOREIGN_KEY_VIOLATION = '23503'
 
+// The ids of a filter are sent in the address of the request, which has a length limit
+function inBatches(ids: string[]) {
+  return Array.from({ length: Math.ceil(ids.length / 200) }, (_, index) => ids.slice(index * 200, (index + 1) * 200))
+}
+
 async function deleteEntry(supabase: SupabaseClient, userId: string, table: 'expenses' | 'income_entries', id: string) {
   const { error } = table === 'expenses'
     ? await supabase.rpc('delete_expense_entry' as never, { p_expense_id: id, p_user_id: userId } as never)
@@ -80,12 +85,11 @@ async function reopenChangedAmounts(supabase: SupabaseClient, userId: string, tr
   const amounts = new Map(transactions.map((transaction) => [transaction.transaction_id, transaction.amount]))
   for (const { pending_transaction_id: pendingId, amount } of transactions) if (pendingId) amounts.set(pendingId, amount)
 
-  const plaidIds = Array.from(amounts.keys())
-  for (let start = 0; start < plaidIds.length; start += 200) {
+  for (const plaidIds of inBatches(Array.from(amounts.keys()))) {
     const { data: reviews, error } = await supabase
       .from('plaid_transactions')
       .select('plaid_transaction_id, amount, review_status, expense_id, income_entry_id')
-      .in('plaid_transaction_id', plaidIds.slice(start, start + 200))
+      .in('plaid_transaction_id', plaidIds)
 
     if (error) throw error
     for (const review of reviews) {
@@ -100,44 +104,44 @@ async function reopenChangedAmounts(supabase: SupabaseClient, userId: string, tr
 async function carryOverReviews(supabase: SupabaseClient, transactions: Transaction[]) {
   const postedByPendingId = new Map(transactions.flatMap((transaction) =>
     transaction.pending_transaction_id ? [[transaction.pending_transaction_id, transaction.transaction_id] as const] : []))
-  if (!postedByPendingId.size) return
-
-  const { data: reviewed, error: reviewedError } = await supabase
-    .from('plaid_transactions')
-    .select('id, plaid_transaction_id, transaction_type, review_status, income_entry_id, expense_id, matched_bucket_id, assignment_note, assigned_at')
-    .in('plaid_transaction_id', Array.from(postedByPendingId.keys()))
-    .neq('review_status', 'needs_review')
-
-  if (reviewedError) throw reviewedError
-
-  for (const { id: pendingId, plaid_transaction_id: pendingPlaidId, ...review } of reviewed ?? []) {
-    const { data: posted, error: postedError } = await supabase
+  for (const pendingIds of inBatches(Array.from(postedByPendingId.keys()))) {
+    const { data: reviewed, error: reviewedError } = await supabase
       .from('plaid_transactions')
-      .select('id')
-      .eq('plaid_transaction_id', postedByPendingId.get(pendingPlaidId)!)
-      .single()
+      .select('id, plaid_transaction_id, transaction_type, review_status, income_entry_id, expense_id, matched_bucket_id, assignment_note, assigned_at')
+      .in('plaid_transaction_id', pendingIds)
+      .neq('review_status', 'needs_review')
 
-    if (postedError) throw postedError
+    if (reviewedError) throw reviewedError
 
-    const { error: allocationsError } = await supabase
-      .from('plaid_transaction_allocations')
-      .update({ plaid_transaction_id: posted.id })
-      .eq('plaid_transaction_id', pendingId)
+    for (const { id: pendingId, plaid_transaction_id: pendingPlaidId, ...review } of reviewed ?? []) {
+      const { data: posted, error: postedError } = await supabase
+        .from('plaid_transactions')
+        .select('id')
+        .eq('plaid_transaction_id', postedByPendingId.get(pendingPlaidId)!)
+        .single()
 
-    if (allocationsError) throw allocationsError
+      if (postedError) throw postedError
 
-    const { error: reviewError } = await supabase
-      .from('plaid_transactions')
-      .update(review)
-      .eq('id', posted.id)
-      .eq('review_status', 'needs_review')
+      const { error: allocationsError } = await supabase
+        .from('plaid_transaction_allocations')
+        .update({ plaid_transaction_id: posted.id })
+        .eq('plaid_transaction_id', pendingId)
 
-    if (reviewError?.code === FOREIGN_KEY_VIOLATION) {
-      // Another sync has just taken the entry back, so there is nothing left to move
-      const { error: leftoverError } = await supabase.from('plaid_transaction_allocations').delete().eq('plaid_transaction_id', posted.id)
-      if (leftoverError) throw leftoverError
-    } else if (reviewError) {
-      throw reviewError
+      if (allocationsError) throw allocationsError
+
+      const { error: reviewError } = await supabase
+        .from('plaid_transactions')
+        .update(review)
+        .eq('id', posted.id)
+        .eq('review_status', 'needs_review')
+
+      if (reviewError?.code === FOREIGN_KEY_VIOLATION) {
+        // Another sync has just taken the entry back, so there is nothing left to move
+        const { error: leftoverError } = await supabase.from('plaid_transaction_allocations').delete().eq('plaid_transaction_id', posted.id)
+        if (leftoverError) throw leftoverError
+      } else if (reviewError) {
+        throw reviewError
+      }
     }
   }
 }

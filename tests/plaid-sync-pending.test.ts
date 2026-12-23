@@ -10,6 +10,7 @@ const plaid = vi.hoisted(() => ({ transactionsSync: vi.fn(), accountsBalanceGet:
 vi.mock('@/lib/plaid', () => ({ assertPlaidConfigured: () => undefined, plaidClient: plaid }))
 let beforeDelete: (() => Promise<void>) | undefined
 let beforeTransfer: (() => Promise<void>) | undefined
+let longestFilter = 0
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => {
     const client = fakeSupabase(db, { role: 'authenticated', userId: ANN })
@@ -17,7 +18,15 @@ vi.mock('@/lib/supabase/server', () => ({
       ...client,
       from: (table: string) => {
         const run = beforeTransfer
-        if (table !== 'plaid_transaction_allocations' || !run) return client.from(table)
+        if (table !== 'plaid_transaction_allocations' || !run) {
+          const query = client.from(table)
+          const filterIn = query.in.bind(query)
+          query.in = (column, values) => {
+            longestFilter = Math.max(longestFilter, values.length)
+            return filterIn(column, values)
+          }
+          return query
+        }
         beforeTransfer = undefined
         return {
           update: (values: Record<string, unknown>) => ({
@@ -217,4 +226,13 @@ it('leaves the posted transaction for review when another sync takes the entry b
   expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
   expect((await db.query('SELECT id FROM plaid_transaction_allocations')).rows).toEqual([])
   expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
+})
+
+it('looks up a large sync in parts, because the ids are sent in the address of the request', async () => {
+  longestFilter = 0
+  plaid.transactionsSync.mockResolvedValueOnce(page(Array.from({ length: 450 }, (_, index) =>
+    transaction(`posted-${index}`, { pending_transaction_id: `pending-${index}` }))))
+
+  expect((await sync()).status).toBe(200)
+  expect(longestFilter).toBeLessThanOrEqual(200)
 })
