@@ -171,23 +171,6 @@ export function useIncome(userId: string | undefined) {
     return { data: data as IncomeEntry, error }
   }
 
-  const updateIncome = async (id: string, updates: Partial<IncomeEntry>) => {
-    if (DEMO_MODE) {
-      setEntries(prev => prev.map(e => e.id === id ? { ...e, ...updates, updated_at: new Date().toISOString() } : e))
-      return { data: entries.find(e => e.id === id) || null, error: null }
-    }
-
-    if (!supabase) return { data: null, error: new Error('Supabase not initialized') }
-    const { data, error } = await supabase
-      .from('income_entries')
-      .update(updates)
-      .eq('id', id)
-      .select()
-      .single()
-
-    return { data: data as IncomeEntry, error }
-  }
-
   const deleteIncome = async (id: string) => {
     if (DEMO_MODE) {
       const updatedEntries = entries.filter(e => e.id !== id)
@@ -225,7 +208,6 @@ export function useIncome(userId: string | undefined) {
     loading,
     error,
     addIncome,
-    updateIncome,
     deleteIncome,
     getTodayIncome,
     getWeekIncome,

@@ -56,6 +56,7 @@ export function UpcomingBillsCard() {
   const { user } = useAuthContext()
   const {
     pendingBills,
+    paidBills,
     loading,
     addBill,
     markAsPaid,
@@ -83,6 +84,7 @@ export function UpcomingBillsCard() {
   const overdue = getOverdue()
   const dueSoon = getDueSoon(3)
   const monthTotal = getMonthTotal(currentMonth)
+  const lastPaid = [...paidBills].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))[0]
 
   if (loading) {
     return (
@@ -273,7 +275,7 @@ export function UpcomingBillsCard() {
         </div>
       </CardHeader>
       <CardContent>
-        {pendingBills.length === 0 ? (
+        {view === 'list' && pendingBills.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-8 text-center">
             <CheckCircle className="h-10 w-10 text-green-500/50 mb-3" />
             <p className="text-sm text-muted-foreground">No upcoming bills</p>
@@ -405,7 +407,7 @@ export function UpcomingBillsCard() {
                           `}
                           title={`${bill.name} - ${formatCurrency(bill.amount)}`}
                         >
-                          {formatCurrency(bill.amount)}
+                          {bill.status === 'paid' && 'Paid '}{formatCurrency(bill.amount)}
                         </div>
                       ))}
                     </div>
@@ -425,6 +427,14 @@ export function UpcomingBillsCard() {
                 </div>
               ))}
             </div>
+          </div>
+        )}
+        {view === 'list' && lastPaid && (
+          <div className="flex items-center gap-2 border-t pt-3 text-sm">
+            <Badge variant="secondary">Paid</Badge>
+            <span className="min-w-0 flex-1 truncate">{lastPaid.name}</span>
+            <span className="text-muted-foreground">{format(parseLocalDate(lastPaid.due_date), 'MMM d')}</span>
+            <span className="font-medium">{formatCurrency(lastPaid.amount)}</span>
           </div>
         )}
       </CardContent>

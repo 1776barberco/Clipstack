@@ -678,6 +678,14 @@ export interface Database {
         }
         Returns: number
       }
+      pay_recurring_jar: {
+        Args: {
+          p_bucket_id: string
+          p_user_id: string
+          p_due_date: string | null
+        }
+        Returns: string
+      }
       advance_jar_due_date: {
         Args: {
           p_bucket_id: string
