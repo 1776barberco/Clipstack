@@ -1,20 +1,13 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { createClient as createSupabaseAdminClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 
-type PlaidTransaction = {
-  id: string
-  user_id: string
-  amount: number
-  date: string
-  name: string | null
-  merchant_name: string | null
-  primary_category: string | null
-  detailed_category: string | null
-  transaction_type: string
-  review_status: string
+const STATUS_BY_MESSAGE: Record<string, number> = {
+  'Plaid transaction not found': 404,
+  'Plaid transaction is already assigned': 409,
+  'Plaid transaction is not an expense': 400,
+  'Invalid expense amount': 400,
 }
 
 export async function POST(request: NextRequest) {
@@ -31,89 +24,43 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Missing transaction or jar' }, { status: 400 })
   }
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-  const adminSupabase = createSupabaseAdminClient(supabaseUrl, serviceRoleKey)
-
-  const { data: transaction, error: transactionError } = await adminSupabase
-    .from('plaid_transactions')
-    .select('id,user_id,amount,date,name,merchant_name,primary_category,detailed_category,transaction_type,review_status')
-    .eq('id', transactionId)
-    .eq('user_id', user.id)
-    .single<PlaidTransaction>()
-
-  if (transactionError || !transaction) {
-    return NextResponse.json({ error: 'Transaction not found' }, { status: 404 })
-  }
-
-  const isOutgoingTransfer = transaction.primary_category === 'TRANSFER_OUT' && transaction.amount > 0
-  if (transaction.transaction_type !== 'expense' && !isOutgoingTransfer) {
-    return NextResponse.json({ error: 'Transaction is not an expense' }, { status: 400 })
-  }
-
-  if (transaction.review_status === 'assigned') {
-    return NextResponse.json({ error: 'Transaction is already assigned' }, { status: 409 })
-  }
-
-  const expenseAmount = Number(amount ?? Math.abs(transaction.amount))
-  if (!Number.isFinite(expenseAmount) || expenseAmount <= 0 || expenseAmount > Math.abs(transaction.amount) + 0.01) {
+  if (amount != null && !Number.isFinite(Number(amount))) {
     return NextResponse.json({ error: 'Invalid expense amount' }, { status: 400 })
   }
 
-  const description = note ?? `Synced expense: ${transaction.merchant_name ?? transaction.name ?? 'Imported transaction'}`
-
-  const { data: expense, error: expenseError } = await adminSupabase
-    .from('expenses')
-    .insert({
-      user_id: user.id,
-      bucket_id: bucketId,
-      amount: expenseAmount,
-      description,
-      category: transaction.primary_category ?? transaction.detailed_category ?? 'Synced',
-      entry_date: transaction.date,
-    })
+  const { data: bucket, error: bucketError } = await supabase
+    .from('bucket_configs')
     .select('id')
-    .single()
+    .eq('id', bucketId)
+    .eq('user_id', user.id)
+    .maybeSingle()
 
-  if (expenseError || !expense) {
-    console.error('Plaid expense insert failed:', expenseError)
+  if (bucketError) {
+    console.error('Jar lookup failed:', bucketError)
     return NextResponse.json({ error: 'Could not create expense' }, { status: 500 })
   }
 
-  const { error: allocationError } = await adminSupabase
-    .from('plaid_transaction_allocations')
-    .insert({
-      user_id: user.id,
-      plaid_transaction_id: transaction.id,
-      bucket_id: bucketId,
-      amount: expenseAmount,
-      allocation_type: 'expense_withdrawal',
-      expense_id: expense.id,
-    })
-
-  if (allocationError) {
-    console.error('Plaid allocation insert failed:', allocationError)
-    return NextResponse.json({ error: 'Could not record transaction assignment' }, { status: 500 })
+  if (!bucket) {
+    return NextResponse.json({ error: 'Jar not found' }, { status: 404 })
   }
 
-  const { error: updateError } = await adminSupabase
-    .from('plaid_transactions')
-    .update({
-      transaction_type: 'expense',
-      review_status: 'assigned',
-      expense_id: expense.id,
-      matched_bucket_id: bucketId,
-      assignment_note: note ?? null,
-      assigned_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', transaction.id)
-    .eq('user_id', user.id)
+  // The function locks the transaction and saves everything or nothing, so a second click
+  // or a failure halfway cannot take the money out of the jar twice.
+  const { data, error } = await supabase.rpc('assign_plaid_expense_to_bucket', {
+    p_user_id: user.id,
+    p_transaction_id: transactionId,
+    p_bucket_id: bucketId,
+    p_amount: amount != null ? Number(amount) : undefined,
+    p_note: note ?? undefined,
+  })
 
-  if (updateError) {
-    console.error('Plaid transaction update failed:', updateError)
-    return NextResponse.json({ error: 'Could not mark transaction assigned' }, { status: 500 })
+  if (error) {
+    const status = STATUS_BY_MESSAGE[error.message]
+    if (status) return NextResponse.json({ error: error.message }, { status })
+
+    console.error('Plaid expense assignment failed:', error)
+    return NextResponse.json({ error: 'Could not create expense' }, { status: 500 })
   }
 
-  return NextResponse.json({ expense_id: expense.id, amount: expenseAmount })
+  return NextResponse.json(data)
 }
