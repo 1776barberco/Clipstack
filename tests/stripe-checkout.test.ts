@@ -29,11 +29,11 @@ let createCustomer: ReturnType<typeof vi.spyOn>
 let atStripe: Record<string, { id: string; status: string; customer: string }>
 
 // The checkouts Stripe holds, oldest first
-type Session = { id: string; status: 'open' | 'expired' | 'complete'; customer: string; created: number; url: string }
+type Session = { id: string; status: 'open' | 'expired' | 'complete'; customer: string; created: number; url: string; metadata: Stripe.Metadata }
 let sessions: Session[]
 const openSessions = () => sessions.filter((session) => session.status === 'open').map((session) => session.id)
-const addSession = (id: string, customer: string, created = 1_790_000_000) => {
-  sessions.push({ id, status: 'open', customer, created, url: `https://checkout.test/${id}` })
+const addSession = (id: string, customer: string, created = 1_790_000_000, metadata: Stripe.Metadata = {}) => {
+  sessions.push({ id, status: 'open', customer, created, url: `https://checkout.test/${id}`, metadata })
   return sessions[sessions.length - 1]
 }
 const annAtStripe = () => vi.spyOn(stripe.customers, 'list').mockImplementation(() => list([{ id: 'cus_family', metadata: {} }, { id: 'cus_ann', metadata: { user_id: ANN } }]))
@@ -66,8 +66,8 @@ beforeEach(async () => {
     if (session.status !== 'open') throw new Error('Only Checkout Sessions with a status in ["open"] can be expired.')
     session.status = 'expired'
   }) as never)
-  create = vi.spyOn(stripe.checkout.sessions, 'create').mockImplementation((async ({ customer }: { customer: string }) =>
-    addSession(`cs_${sessions.length + 1}`, customer, 1_800_000_000)) as never)
+  create = vi.spyOn(stripe.checkout.sessions, 'create').mockImplementation((async ({ customer, metadata }: { customer: string; metadata: Stripe.Metadata }) =>
+    addSession(`cs_${sessions.length + 1}`, customer, 1_800_000_000, metadata)) as never)
   createCustomer = vi.spyOn(stripe.customers, 'create').mockResolvedValue({ id: 'cus_new' } as never)
   createCustomer.mockClear()
   create.mockClear()
@@ -206,4 +206,14 @@ it('does not hand out a second checkout while the earlier one cannot be closed',
   expire.mockRejectedValue(new Error('Stripe is not available'))
 
   expect((await startCheckout()).status).toBe(500)
+})
+
+it('keeps the later of two checkouts from the same second', async () => {
+  annAtStripe()
+  await startCheckout()
+  sessions[0].id = 'cs_9'
+  await new Promise((resolve) => setTimeout(resolve, 5))
+
+  expect(await (await startCheckout()).json()).toEqual({ url: 'https://checkout.test/cs_2' })
+  expect(openSessions()).toEqual(['cs_2'])
 })

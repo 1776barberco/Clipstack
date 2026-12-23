@@ -102,7 +102,10 @@ async function closeCheckout(stripe: Stripe, sessionId: string) {
 // is made: of two that start together, the later one always sees both, and both pick the same one.
 async function keepNewestCheckout(stripe: Stripe, customer: string) {
   const open = (await stripe.checkout.sessions.list({ customer, status: 'open', limit: 100 })).data
-  const [newest, ...others] = open.sort((a, b) => b.created - a.created || (a.id < b.id ? 1 : -1))
+  // `created` only has seconds
+  const startedAt = (session: Stripe.Checkout.Session) => Number(session.metadata?.started_at ?? 0)
+  const [newest, ...others] = open.sort((a, b) =>
+    b.created - a.created || startedAt(b) - startedAt(a) || (a.id < b.id ? 1 : -1))
   for (const session of others) await closeCheckout(stripe, session.id)
   return newest?.url
 }
@@ -190,6 +193,7 @@ export async function POST(request: NextRequest) {
       },
       metadata: {
         user_id: user.id,
+        started_at: String(Date.now()),
         ...(promoCode ? { promo_code: promoCode } : {}),
       },
       success_url: `${origin}/coach?success=true`,
