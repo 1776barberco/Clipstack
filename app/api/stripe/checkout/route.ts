@@ -101,7 +101,9 @@ async function closeCheckout(stripe: Stripe, sessionId: string) {
 // Every open checkout page can be paid, so only the newest one stays open. This runs after a new one
 // is made: of two that start together, the later one always sees both, and both pick the same one.
 async function keepNewestCheckout(stripe: Stripe, customer: string) {
-  const open = (await stripe.checkout.sessions.list({ customer, status: 'open', limit: 100 })).data
+  const open: Stripe.Checkout.Session[] = []
+  for await (const session of stripe.checkout.sessions.list({ customer, status: 'open', limit: 100 })) open.push(session)
+
   // `created` only has seconds
   const startedAt = (session: Stripe.Checkout.Session) => Number(session.metadata?.started_at ?? 0)
   const [newest, ...others] = open.sort((a, b) =>

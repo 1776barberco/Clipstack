@@ -17,8 +17,9 @@ vi.mock('@supabase/ssr', () => ({ createServerClient: () => ({
 
 const { POST } = await import('@/app/api/stripe/checkout/route')
 
+// Like Stripe: awaiting gives the first page, iterating gives everything
 const list = (data: unknown[]) =>
-  Object.assign(Promise.resolve({ data, has_more: false }), { async *[Symbol.asyncIterator]() { yield* data } }) as never
+  Object.assign(Promise.resolve({ data: data.slice(0, 100), has_more: data.length > 100 }), { async *[Symbol.asyncIterator]() { yield* data } }) as never
 const startCheckout = () => POST(new NextRequest('https://tipjars.test/api/stripe/checkout', { method: 'POST', body: '{}' }))
 
 let create: ReturnType<typeof vi.spyOn>
@@ -216,4 +217,12 @@ it('keeps the later of two checkouts from the same second', async () => {
 
   expect(await (await startCheckout()).json()).toEqual({ url: 'https://checkout.test/cs_2' })
   expect(openSessions()).toEqual(['cs_2'])
+})
+
+it('closes earlier checkouts beyond the first page of results', async () => {
+  annAtStripe()
+  for (let index = 0; index < 120; index++) addSession(`cs_old_${index}`, 'cus_ann')
+
+  expect((await startCheckout()).status).toBe(200)
+  expect(openSessions()).toEqual(['cs_121'])
 })
