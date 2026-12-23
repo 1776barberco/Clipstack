@@ -50,25 +50,13 @@ async function upsertSubscription(
     cancel_at_period_end?: boolean
   }
 ) {
-  const supabase = getAdminSupabase()
-
-  // Check if subscription exists
-  const { data: existing } = await supabase
+  const { error } = await getAdminSupabase()
     .from('subscriptions')
-    .select('id')
-    .eq('user_id', userId)
-    .maybeSingle()
+    .upsert({ user_id: userId, ...data, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
 
-  if (existing) {
-    await supabase
-      .from('subscriptions')
-      .update({ ...data, updated_at: new Date().toISOString() })
-      .eq('user_id', userId)
-  } else {
-    await supabase
-      .from('subscriptions')
-      .insert({ user_id: userId, ...data })
-  }
+  // supabase-js reports a failure instead of throwing. Without this the webhook answers 200
+  // and Stripe never sends the event again.
+  if (error) throw new Error(`Could not save the subscription: ${error.message}`)
 }
 
 export async function POST(request: NextRequest) {
