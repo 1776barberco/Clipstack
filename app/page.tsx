@@ -306,7 +306,7 @@ export default function HomePage() {
               <ul className="mt-8 space-y-3 text-sm text-zinc-300">
                 {[
                   'Everything in Free',
-                  'Unlimited AI insights',
+                  '4 AI insights per refresh',
                   '1-on-1 AI Coach chat',
                   'Coach personality control',
                   'Personalized savings goals',

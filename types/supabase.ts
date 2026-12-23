@@ -625,6 +625,17 @@ export interface Database {
       }
     }
     Functions: {
+      begin_coach_refresh: {
+        Args: Record<string, never>
+        Returns: {
+          full_name: string | null
+          month: string
+          week_start: string
+          jars: { name: string; percentage: number; target_amount: number | null; current_balance: number }[]
+          income: { week_start: string; total_income: number; entry_count: number }[]
+          expenses: { week_start: string; total_expenses: number }[]
+        } | null
+      }
       allocate_income_to_buckets: {
         Args: {
           p_user_id: string
