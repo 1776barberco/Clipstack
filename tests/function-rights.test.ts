@@ -111,3 +111,18 @@ describe('a signed-in user', () => {
     expect(await queryAs(db, ann, 'SELECT get_stability_score($1) AS score', [ANN])).toEqual([{ score: 50 }])
   })
 })
+
+it('keeps a removed jar’s expense unassigned and reverses it only on expense deletion', async () => {
+  const [expense] = await queryAs<{ id: string }>(db, ann,
+    'INSERT INTO expenses (user_id, bucket_id, amount, account_id) VALUES ($1, $2, 25, $3) RETURNING id', [ANN, jar, account])
+  expect(await accountBalance()).toBe(575)
+  await queryAs(db, ann, 'DELETE FROM bucket_configs WHERE id = $1', [jar])
+  expect(await accountBalance()).toBe(575)
+  expect(await queryAs(db, ann, 'SELECT id, bucket_id, amount FROM expenses')).toEqual([
+    { id: expense.id, bucket_id: null, amount: 25 },
+  ])
+  expect(await jarBalances(db, ANN)).toEqual({})
+  await queryAs(db, ann, 'SELECT delete_expense_entry($1, $2)', [expense.id, ANN])
+  expect(await accountBalance()).toBe(600)
+  expect(await count('expenses')).toBe(0)
+})

@@ -110,7 +110,7 @@ export function useExpenses(userId: string | undefined) {
 
         const formattedData = data.map(expense => ({
           ...expense,
-          bucket_name: expense.bucket_id ? (expense.bucket_configs?.name || 'Unknown Jar') : 'Bank Total'
+          bucket_name: expense.bucket_id ? (expense.bucket_configs?.name || 'Unknown Jar') : 'Unassigned'
         }))
 
         setExpenses(formattedData)
