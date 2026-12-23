@@ -43,14 +43,23 @@ CREATE FUNCTION public.pay_linked_bill(bill_id uuid, bill_user_id uuid, expense_
 RETURNS json LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $$
 DECLARE
   linked_jar uuid;
+  bill_amount numeric;
 BEGIN
-  SELECT linked_bucket_id INTO linked_jar FROM public.upcoming_bills
+  SELECT linked_bucket_id, amount INTO linked_jar, bill_amount FROM public.upcoming_bills
   WHERE id = bill_id AND user_id = bill_user_id AND status = 'pending' FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Bill not found or already processed'; END IF;
   linked_jar := COALESCE(expense_bucket_id, linked_jar);
-  IF linked_jar IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM public.bucket_configs WHERE id = linked_jar AND user_id = bill_user_id
-  ) THEN RAISE EXCEPTION 'Jar not found'; END IF;
+  IF linked_jar IS NOT NULL THEN
+    -- Serialize with the jar card before checking the available balance.
+    PERFORM id FROM public.bucket_configs WHERE id = linked_jar AND user_id = bill_user_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Jar not found'; END IF;
+    IF expense_bucket_id IS NULL AND NOT EXISTS (
+      SELECT 1 FROM public.bucket_balances
+      WHERE bucket_id = linked_jar AND user_id = bill_user_id AND current_balance >= bill_amount
+    ) THEN
+      linked_jar := NULL;
+    END IF;
+  END IF;
   RETURN public.mark_bill_paid(bill_id, bill_user_id, linked_jar, expense_description);
 END;
 $$;
