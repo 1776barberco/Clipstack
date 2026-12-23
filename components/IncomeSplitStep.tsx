@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { splitByPercentage } from '@/lib/jar-split'
 import { ArrowRight, ArrowLeft, DollarSign, Loader2, PiggyBank, TrendingUp } from 'lucide-react'
 
 type FixedJar = {
@@ -18,6 +19,8 @@ type PercentageJar = {
   name: string
   color: string
   percentage: number
+  priority: number
+  created_at: string
 }
 
 interface IncomeSplitStepProps {
@@ -59,7 +62,7 @@ export function IncomeSplitStep({
   const isOverBudget = remaining < 0
 
   // Calculate what each percentage jar will get from the remainder
-  const totalPct = percentageJars.reduce((sum, j) => sum + j.percentage, 0)
+  const percentageSplit = splitByPercentage(remaining, percentageJars)
 
   const handleFixedChange = (jarId: string, value: string) => {
     setFixedAllocations((prev) => ({ ...prev, [jarId]: value }))
@@ -149,10 +152,7 @@ export function IncomeSplitStep({
           </CardHeader>
           <CardContent className="space-y-2">
             {percentageJars.map((jar) => {
-              const jarAmount =
-                remaining > 0 && totalPct > 0
-                  ? (remaining * jar.percentage) / totalPct
-                  : 0
+              const jarAmount = percentageSplit.get(jar.id) ?? 0
               return (
                 <div key={jar.id} className="flex items-center gap-3">
                   <div
