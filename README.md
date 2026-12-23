@@ -78,6 +78,8 @@ The functions read their admin key from `SUPABASE_SECRET_KEYS`, which Supabase i
 
 Run the function tests with `deno test supabase/functions/`.
 
+Run the app and database tests with `npm test`. They apply every file in `supabase/migrations/` to an in-memory Postgres, so they need no Supabase project and no Docker.
+
 ### 6. Set up Cron Jobs
 
 - `daily-tracking-reminder` is called every hour by the Vercel cron in `vercel.json`, through `/api/cron/daily-reminders`. The route sends the app's `SUPABASE_SERVICE_ROLE_KEY`, which can hold a secret key or the legacy `service_role` key. `proxy.ts` currently redirects that path to `/login`, so the cron does not reach the function.
