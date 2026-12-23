@@ -89,7 +89,16 @@ it('counts 20 refreshes per free account per UTC day independently of saved insi
   expect(generate).toHaveBeenCalledTimes(21)
 })
 
-it('counts a refresh when the model starts and resets at midnight UTC', async () => {
+it('keeps parallel free refreshes within the daily limit', async () => {
+  const responses = await Promise.all(Array.from({ length: 40 }, () => refresh()))
+  const accepted = responses.filter(r => r.status === 200).length
+  expect(accepted).toBeLessThanOrEqual(20)
+  expect(generate).toHaveBeenCalledTimes(accepted)
+  expect(responses.filter(r => r.status === 429)).toHaveLength(40 - accepted)
+  expect((await db.query('SELECT count(id)::int AS attempts FROM coach_messages')).rows).toEqual([{ attempts: 40 }])
+})
+
+it('counts attempted refreshes until midnight UTC', async () => {
   await db.query(`INSERT INTO coach_messages (user_id, role, content)
     SELECT $1, 'system', 'insight_refresh' FROM generate_series(1, 19)`, [ANN])
   generate.mockResolvedValueOnce({ text: '', model: 'test' })
@@ -108,8 +117,8 @@ it('requires a signed-in account', async () => {
   expect(generate).not.toHaveBeenCalled()
 })
 
-it('returns a temporary error when the refresh record is unavailable', async () => {
-  await db.exec('ALTER TABLE coach_messages RENAME TO messages_offline')
+it('returns a temporary error when the daily count is unavailable', async () => {
+  await db.exec('REVOKE SELECT ON coach_messages FROM authenticated')
   expect((await refresh({ prompt: 'sample' })).status).toBe(503)
   expect(generate).not.toHaveBeenCalled()
 })

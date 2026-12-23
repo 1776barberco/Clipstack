@@ -60,7 +60,10 @@ export async function POST(request: NextRequest) {
     }
 
     if (subscription && subscription.data?.status !== 'active' && subscription.data?.status !== 'trialing') {
-      const marker = { user_id: user.id, role: 'system', content: 'insight_refresh' } as const
+      const marker = { user_id: user.id, role: 'system', content: 'insight_refresh', created_at: now.toISOString() } as const
+      const { error: insertError } = await supabase.from('coach_messages').insert(marker)
+      if (insertError) return unavailable()
+
       const midnight = new Date(now)
       midnight.setUTCHours(0, 0, 0, 0)
       const tomorrow = new Date(midnight.getTime() + 86_400_000)
@@ -69,13 +72,11 @@ export async function POST(request: NextRequest) {
         .eq('user_id', user.id).eq('role', marker.role).eq('content', marker.content)
         .gte('created_at', midnight.toISOString()).lt('created_at', tomorrow.toISOString())
       if (error || count === null) return unavailable()
-      if (count >= 20) {
+      if (count > 20) {
         return NextResponse.json({
           error: "You've used all 20 refreshes for today. You can refresh again at midnight UTC.",
         }, { status: 429 })
       }
-      const { error: insertError } = await supabase.from('coach_messages').insert(marker)
-      if (insertError) return unavailable()
     }
 
     const weeklyIncome = groupByWeek(income.data ?? [], since)
