@@ -73,13 +73,24 @@ async function openBillingPage(stripe: Stripe, subscription: Stripe.Subscription
   }
 }
 
-// A second open checkout page could still be paid after the first one. Stripe does not know the email
-// of an open session yet, so they are found by the user id. An open session lasts 24 hours at most.
-async function closeOpenCheckouts(stripe: Stripe, userId: string) {
-  const since = Math.floor(Date.now() / 1000) - 24 * 60 * 60
-  for await (const session of stripe.checkout.sessions.list({ status: 'open', created: { gte: since }, limit: 100 })) {
-    if (session.metadata?.user_id === userId) await stripe.checkout.sessions.expire(session.id)
-  }
+// Checkout runs on the user's own Stripe customer, so that Stripe can list the open checkouts of
+// this user alone. The key makes two checkouts that start together share one new customer.
+async function getOrCreateCustomer(stripe: Stripe, userId: string, email?: string) {
+  const customers = email ? (await stripe.customers.list({ email, limit: 100 })).data : []
+  const own = customers.find((customer) => customer.metadata?.user_id === userId)
+  if (own) return own.id
+
+  const created = await stripe.customers.create(
+    { email, metadata: { user_id: userId } },
+    { idempotencyKey: `customer-${userId}-${email ?? ''}` }
+  )
+  return created.id
+}
+
+// A second open checkout page could still be paid after the first one.
+async function closeOpenCheckouts(stripe: Stripe, customer: string) {
+  const sessions = await stripe.checkout.sessions.list({ customer, status: 'open', limit: 100 })
+  for (const session of sessions.data) await stripe.checkout.sessions.expire(session.id)
 }
 
 export async function POST(request: NextRequest) {
@@ -150,7 +161,8 @@ export async function POST(request: NextRequest) {
     const priceId = await getOrCreatePrice()
     const origin = request.nextUrl.origin
 
-    await closeOpenCheckouts(stripe, user.id)
+    const customer = await getOrCreateCustomer(stripe, user.id, user.email)
+    await closeOpenCheckouts(stripe, customer)
 
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
@@ -160,7 +172,7 @@ export async function POST(request: NextRequest) {
         ...(promotionCodeId ? {} : { trial_period_days: 7 }),
         metadata: { user_id: user.id },
       },
-      customer_email: user.email,
+      customer,
       metadata: {
         user_id: user.id,
         ...(promoCode ? { promo_code: promoCode } : {}),

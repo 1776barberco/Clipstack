@@ -19,6 +19,7 @@ const startCheckout = () => POST(new NextRequest('https://tipjars.test/api/strip
 
 let create: ReturnType<typeof vi.spyOn>
 let expire: ReturnType<typeof vi.spyOn>
+let createCustomer: ReturnType<typeof vi.spyOn>
 
 // The subscriptions Stripe holds in the current mode, by id
 let atStripe: Record<string, { id: string; status: string; customer: string }>
@@ -38,6 +39,8 @@ beforeEach(async () => {
   vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation(() => list([]))
   expire = vi.spyOn(stripe.checkout.sessions, 'expire').mockResolvedValue({} as never)
   create = vi.spyOn(stripe.checkout.sessions, 'create').mockResolvedValue({ url: 'https://checkout.test/1' } as never)
+  createCustomer = vi.spyOn(stripe.customers, 'create').mockResolvedValue({ id: 'cus_new' } as never)
+  createCustomer.mockClear()
   create.mockClear()
   expire.mockClear()
   db = await createDatabase()
@@ -76,15 +79,28 @@ it('lets a user come back after a cancellation', async () => {
   expect((await startCheckout()).status).toBe(200)
 })
 
-it('closes an earlier unpaid checkout so that only one can be paid', async () => {
-  // Stripe fills in customer_details only once a checkout is completed or expired
-  vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation((params) => list(params && 'customer_details' in params ? [] : [
-    { id: 'cs_mine', metadata: { user_id: ANN } },
-    { id: 'cs_someone_else', metadata: { user_id: 'someone-else' } },
-  ]))
+it('closes an earlier unpaid checkout of the same user so that only one can be paid', async () => {
+  vi.spyOn(stripe.customers, 'list').mockImplementation(() => list([{ id: 'cus_family', metadata: {} }, { id: 'cus_ann', metadata: { user_id: ANN } }]))
+  const listSessions = vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation((params) => list(
+    (params as Stripe.Checkout.SessionListParams).customer === 'cus_ann' ? [{ id: 'cs_mine', metadata: { user_id: ANN } }] : []))
+  listSessions.mockClear()
   await startCheckout()
 
   expect(expire.mock.calls).toEqual([['cs_mine']])
+  expect(createCustomer).not.toHaveBeenCalled()
+  // Never reads the open checkouts of all users
+  expect(listSessions.mock.calls.every(([params]) => (params as Stripe.Checkout.SessionListParams).customer)).toBe(true)
+  expect(create.mock.calls[0][0]).toMatchObject({ customer: 'cus_ann' })
+})
+
+it('gives a new user one Stripe customer, also when two checkouts start at once', async () => {
+  await Promise.all([startCheckout(), startCheckout()])
+
+  expect(createCustomer.mock.calls[0][0]).toEqual({ email: 'ann@example.test', metadata: { user_id: ANN } })
+  const keys = createCustomer.mock.calls.map((call: unknown[]) => (call[1] as Stripe.RequestOptions).idempotencyKey)
+  expect(keys[0]).toContain(ANN)
+  expect(new Set(keys).size).toBe(1)
+  expect(create.mock.calls[0][0]).toMatchObject({ customer: 'cus_new' })
 })
 
 it('sells a live subscription to a user whose stored one was bought in test mode', async () => {
