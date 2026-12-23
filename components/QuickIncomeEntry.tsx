@@ -15,6 +15,7 @@ import { toast } from 'sonner'
 import { format } from 'date-fns'
 import { IncomeSplitStep } from '@/components/IncomeSplitStep'
 import { supabase } from '@/lib/supabase/client'
+import { splitIncomeManually } from '@/lib/income-split'
 
 export function QuickIncomeEntry() {
   const { user, loading: authLoading } = useAuthContext()
@@ -152,28 +153,18 @@ export function QuickIncomeEntry() {
         return
       }
 
-      // 2. If there are manual fixed allocations, call the RPC with them
-      // The DB trigger will fire automatically on income insert,
-      // but we need to override for manual splits.
-      // We'll delete the auto-allocated transactions and re-allocate with manual splits.
+      // 2. The DB trigger already split the income by percentage. Replace that with the manual split.
+      let splitFailed = false
       if (Object.keys(fixedAllocations).length > 0 && supabase) {
-        // Delete the auto-generated transactions from the trigger
-        await supabase
-          .from('bucket_transactions')
-          .delete()
-          .eq('income_entry_id', income.id)
-          .eq('user_id', user.id)
-
-        // Re-allocate with manual fixed amounts
-        await supabase.rpc('allocate_income_to_buckets', {
-          p_user_id: user.id,
-          p_income_entry_id: income.id,
-          p_amount: parseFloat(amount),
-          p_fixed_allocations: fixedAllocations,
-        })
+        const { error: splitError } = await splitIncomeManually(supabase, income.id, fixedAllocations)
+        splitFailed = splitError !== null
       }
 
-      toast.success('Income added and split!')
+      if (splitFailed) {
+        toast.warning('Income added, but your split was not saved. It was split by jar percentage instead.')
+      } else {
+        toast.success('Income added and split!')
+      }
       window.dispatchEvent(new Event('income-updated'))
       setAmount('')
       setSource('')

@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input'
 import { toast } from 'sonner'
 import { format } from 'date-fns'
 import { supabase } from '@/lib/supabase/client'
+import { splitIncomeManually } from '@/lib/income-split'
 
 const DEFAULT_QUICK_AMOUNTS = [20, 40, 60, 100]
 const STORAGE_KEY = 'tipjars-quick-amounts'
@@ -194,29 +195,24 @@ export function QuickAddFAB() {
         return
       }
 
-      // 2. Delete auto-allocated transactions and re-allocate with manual splits
+      // 2. The DB trigger already split the income by percentage. Replace that with the manual split.
       const allocations: Record<string, number> = {}
       Object.entries(fixedAllocations).forEach(([id, val]) => {
         const num = parseFloat(val)
         if (num > 0) allocations[id] = num
       })
 
+      let splitFailed = false
       if (Object.keys(allocations).length > 0 && supabase) {
-        await supabase
-          .from('bucket_transactions')
-          .delete()
-          .eq('income_entry_id', income.id)
-          .eq('user_id', user.id)
-
-        await supabase.rpc('allocate_income_to_buckets', {
-          p_user_id: user.id,
-          p_income_entry_id: income.id,
-          p_amount: parseFloat(amount),
-          p_fixed_allocations: allocations,
-        })
+        const { error: splitError } = await splitIncomeManually(supabase, income.id, allocations)
+        splitFailed = splitError !== null
       }
 
-      toast.success('Income added and split!')
+      if (splitFailed) {
+        toast.warning('Income added, but your split was not saved. It was split by jar percentage instead.')
+      } else {
+        toast.success('Income added and split!')
+      }
       // Trigger dashboard data refresh (Realtime may miss SECURITY DEFINER changes)
       window.dispatchEvent(new Event('income-updated'))
       resetAndClose()
