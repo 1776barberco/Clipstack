@@ -109,7 +109,7 @@ export function BucketCard({ bucket, balance, totalBalance, onExpenseAdded }: Bu
       const res = await fetch('/api/jars/mark-paid', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bucketId: bucket.id }),
+        body: JSON.stringify({ bucketId: bucket.id, dueDate: bucket.due_date }),
       })
       const data = await res.json()
 

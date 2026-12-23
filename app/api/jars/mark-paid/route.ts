@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic'
  * Marks a recurring jar as "paid" — withdraws the full balance and
  * advances the due_date by the configured recurring interval.
  *
- * Body: { bucketId: string }
+ * Body: { bucketId: string, dueDate?: string }
  */
 export async function POST(request: NextRequest) {
   try {
@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json()
-    const { bucketId } = body
+    const { bucketId, dueDate } = body
 
     if (!bucketId || typeof bucketId !== 'string') {
       return NextResponse.json(
@@ -35,12 +35,17 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    if (dueDate !== undefined && (typeof dueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate))) {
+      return NextResponse.json({ error: 'Invalid due date' }, { status: 400 })
+    }
+
     // Call the RPC to withdraw balance and advance the due date
     const { data: newDueDate, error: rpcError } = await supabase.rpc(
-      'advance_jar_due_date',
+      'pay_recurring_jar',
       {
         p_bucket_id: bucketId,
         p_user_id: user.id,
+        p_due_date: dueDate ?? null,
       }
     )
 

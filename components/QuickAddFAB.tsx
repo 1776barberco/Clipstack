@@ -61,11 +61,11 @@ export function QuickAddFAB() {
   // Separate fixed vs percentage jars
   const fixedJars = buckets.filter((b) => b.target_amount && b.target_amount > 0)
   const percentageJars = buckets.filter((b) => !b.target_amount || b.target_amount === 0).filter((b) => b.percentage > 0)
-  const hasFixedJars = fixedJars.length > 0
   const selectedAccount = useMemo(
     () => accounts.find((account) => account.id === selectedAccountId) ?? null,
     [accounts, selectedAccountId]
   )
+  const offerSplit = mode === 'income' && fixedJars.length > 0 && selectedAccount?.type !== 'savings'
   const selectedExpenseTarget = selectedBucket === '__bank_total__'
     ? 'Bank Total'
     : buckets.find((bucket) => bucket.id === selectedBucket)?.name
@@ -103,7 +103,7 @@ export function QuickAddFAB() {
 
   const handleNext = () => {
     if (!amount) return
-    if (mode === 'income' && hasFixedJars) {
+    if (offerSplit) {
       // Initialize allocations with jar target amounts as defaults
       const defaults: Record<string, string> = {}
       fixedJars.forEach((b) => {
@@ -638,7 +638,7 @@ export function QuickAddFAB() {
               }`}
               disabled={!amount || loading}
             >
-              {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : mode === 'income' ? (hasFixedJars ? 'Next: Split Income' : submitLabel) : submitLabel}
+              {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : offerSplit ? 'Next: Split Income' : submitLabel}
             </Button>
               </>
             )}

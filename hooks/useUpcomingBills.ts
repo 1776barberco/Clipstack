@@ -235,7 +235,7 @@ export function useUpcomingBills(userId: string | undefined) {
 
     if (!supabase) return { error: new Error('Supabase not initialized') }
 
-    const { data, error } = await supabase.rpc('mark_bill_paid', {
+    const { data, error } = await supabase.rpc('pay_linked_bill', {
       bill_id: billId,
       bill_user_id: userId,
       expense_bucket_id: bucketId || null,
@@ -254,6 +254,7 @@ export function useUpcomingBills(userId: string | undefined) {
           : b
       )
     )
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('income-updated'))
     toast.success('Bill logged as expense!')
     return { data, error: null }
   }
