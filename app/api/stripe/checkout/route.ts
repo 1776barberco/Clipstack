@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import type Stripe from 'stripe'
@@ -74,23 +75,31 @@ async function openBillingPage(stripe: Stripe, subscription: Stripe.Subscription
 }
 
 // Checkout runs on the user's own Stripe customer, so that Stripe can list the open checkouts of
-// this user alone. The key makes two checkouts that start together share one new customer.
-async function getOrCreateCustomer(stripe: Stripe, userId: string, email?: string) {
-  const customers = email ? (await stripe.customers.list({ email, limit: 100 })).data : []
-  const own = customers.find((customer) => customer.metadata?.user_id === userId)
-  if (own) return own.id
+// this user alone.
+async function findCustomer(stripe: Stripe, userId: string, email?: string) {
+  if (!email) return undefined
+  const customers = await stripe.customers.list({ email, limit: 100 })
+  return customers.data.find((customer) => customer.metadata?.user_id === userId)?.id
+}
 
-  const created = await stripe.customers.create(
-    { email, metadata: { user_id: userId } },
-    { idempotencyKey: `customer-${userId}-${email ?? ''}` }
-  )
-  return created.id
+// The key makes two checkouts that start together share one new customer.
+async function createCustomer(stripe: Stripe, userId: string, email?: string) {
+  const key = createHash('sha256').update(`${userId} ${email ?? ''}`).digest('hex')
+  const customer = await stripe.customers.create({ email, metadata: { user_id: userId } }, { idempotencyKey: `customer-${key}` })
+  return customer.id
 }
 
 // A second open checkout page could still be paid after the first one.
 async function closeOpenCheckouts(stripe: Stripe, customer: string) {
   const sessions = await stripe.checkout.sessions.list({ customer, status: 'open', limit: 100 })
-  for (const session of sessions.data) await stripe.checkout.sessions.expire(session.id)
+  for (const session of sessions.data) {
+    try {
+      await stripe.checkout.sessions.expire(session.id)
+    } catch (error) {
+      // It can have expired or been paid since it was listed
+      if ((await stripe.checkout.sessions.retrieve(session.id)).status === 'open') throw error
+    }
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -122,6 +131,10 @@ export async function POST(request: NextRequest) {
       .eq('user_id', user.id)
       .maybeSingle()
     if (existingError) throw new Error(existingError.message)
+
+    // Open checkouts are closed first: one that is paid at this moment then counts as a subscription.
+    const customer = await findCustomer(stripe, user.id, user.email)
+    if (customer) await closeOpenCheckouts(stripe, customer)
 
     // The page follows the url, so the user lands where the card and the subscription can be changed.
     const billed = await findBilledSubscription(stripe, user.id, user.email, existing?.stripe_subscription_id)
@@ -161,10 +174,9 @@ export async function POST(request: NextRequest) {
     const priceId = await getOrCreatePrice()
     const origin = request.nextUrl.origin
 
-    const customer = await getOrCreateCustomer(stripe, user.id, user.email)
-    await closeOpenCheckouts(stripe, customer)
 
     const session = await stripe.checkout.sessions.create({
+      customer: customer ?? await createCustomer(stripe, user.id, user.email),
       mode: 'subscription',
       payment_method_types: ['card'],
       line_items: [{ price: priceId, quantity: 1 }],
@@ -172,7 +184,6 @@ export async function POST(request: NextRequest) {
         ...(promotionCodeId ? {} : { trial_period_days: 7 }),
         metadata: { user_id: user.id },
       },
-      customer,
       metadata: {
         user_id: user.id,
         ...(promoCode ? { promo_code: promoCode } : {}),

@@ -7,9 +7,13 @@ import { fakeSupabase } from './helpers/supabase'
 
 const stripe = new Stripe('test-key')
 let db: PGlite
+let email: string
 
 vi.mock('@/lib/stripe', () => ({ getStripe: async () => stripe, isTestMode: async () => true }))
-vi.mock('@supabase/ssr', () => ({ createServerClient: () => fakeSupabase(db, { role: 'authenticated', userId: ANN }) }))
+vi.mock('@supabase/ssr', () => ({ createServerClient: () => ({
+  ...fakeSupabase(db, { role: 'authenticated', userId: ANN }),
+  auth: { getUser: async () => ({ data: { user: { id: ANN, email } } }) },
+}) }))
 
 const { POST } = await import('@/app/api/stripe/checkout/route')
 
@@ -29,6 +33,7 @@ beforeEach(async () => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined)
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
   atStripe = {}
+  email = 'ann@example.test'
   vi.spyOn(stripe.customers, 'list').mockImplementation(() => list([]))
   vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list([]))
   vi.spyOn(stripe.subscriptions, 'retrieve').mockImplementation((async (id: string) => {
@@ -93,12 +98,18 @@ it('closes an earlier unpaid checkout of the same user so that only one can be p
   expect(create.mock.calls[0][0]).toMatchObject({ customer: 'cus_ann' })
 })
 
+it('keeps the key for a new customer within the 255 characters that Stripe allows', async () => {
+  email = `${'a'.repeat(64)}@${'b'.repeat(180)}.test`
+  await startCheckout()
+
+  expect((createCustomer.mock.calls[0][1] as Stripe.RequestOptions).idempotencyKey!.length).toBeLessThanOrEqual(255)
+})
+
 it('gives a new user one Stripe customer, also when two checkouts start at once', async () => {
   await Promise.all([startCheckout(), startCheckout()])
 
   expect(createCustomer.mock.calls[0][0]).toEqual({ email: 'ann@example.test', metadata: { user_id: ANN } })
   const keys = createCustomer.mock.calls.map((call: unknown[]) => (call[1] as Stripe.RequestOptions).idempotencyKey)
-  expect(keys[0]).toContain(ANN)
   expect(new Set(keys).size).toBe(1)
   expect(create.mock.calls[0][0]).toMatchObject({ customer: 'cus_new' })
 })
@@ -118,5 +129,34 @@ it('still refuses when the billing page cannot be opened', async () => {
   const response = await startCheckout()
   expect(response.status).toBe(409)
   expect((await response.json()).error).toContain('already have AI Coach Pro')
+  expect(create).not.toHaveBeenCalled()
+})
+
+const withOpenCheckout = (statusNow: string) => {
+  vi.spyOn(stripe.customers, 'list').mockImplementation(() => list([{ id: 'cus_ann', metadata: { user_id: ANN } }]))
+  vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation(() => list([{ id: 'cs_mine' }]))
+  vi.spyOn(stripe.checkout.sessions, 'retrieve').mockImplementation((async () => ({ id: 'cs_mine', status: statusNow })) as never)
+  expire.mockRejectedValue(new Error('Only Checkout Sessions with a status in ["open"] can be expired.'))
+}
+
+it('starts a checkout when the earlier one has just expired', async () => {
+  withOpenCheckout('expired')
+
+  expect((await startCheckout()).status).toBe(200)
+})
+
+it('does not sell a second subscription when the earlier checkout is paid at this moment', async () => {
+  withOpenCheckout('complete')
+  vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list(
+    expire.mock.calls.length ? [{ id: 'sub_1', status: 'active', customer: 'cus_ann', metadata: { user_id: ANN } }] : []))
+
+  expect((await startCheckout()).status).toBe(409)
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('does not start a second checkout while the earlier one cannot be closed', async () => {
+  withOpenCheckout('open')
+
+  expect((await startCheckout()).status).toBe(500)
   expect(create).not.toHaveBeenCalled()
 })
