@@ -89,17 +89,33 @@ async function createCustomer(stripe: Stripe, userId: string, email?: string) {
   return customer.id
 }
 
-// A second open checkout page could still be paid after the first one.
-async function closeOpenCheckouts(stripe: Stripe, customer: string) {
-  const sessions = await stripe.checkout.sessions.list({ customer, status: 'open', limit: 100 })
-  for (const session of sessions.data) {
-    try {
-      await stripe.checkout.sessions.expire(session.id)
-    } catch (error) {
-      // It can have expired or been paid since it was listed
-      if ((await stripe.checkout.sessions.retrieve(session.id)).status === 'open') throw error
-    }
+async function closeCheckout(stripe: Stripe, sessionId: string) {
+  try {
+    await stripe.checkout.sessions.expire(sessionId)
+  } catch (error) {
+    // It can have expired or been paid since it was listed
+    if ((await stripe.checkout.sessions.retrieve(sessionId)).status === 'open') throw error
   }
+}
+
+// Every open checkout page can be paid, so only the newest one stays open. This runs after a new one
+// is made: of two that start together, the later one always sees both, and both pick the same one.
+async function keepNewestCheckout(stripe: Stripe, customer: string) {
+  const open = (await stripe.checkout.sessions.list({ customer, status: 'open', limit: 100 })).data
+  const [newest, ...others] = open.sort((a, b) => b.created - a.created || (a.id < b.id ? 1 : -1))
+  for (const session of others) await closeCheckout(stripe, session.id)
+  return newest?.url
+}
+
+async function answerAlreadyBilled(stripe: Stripe, billed: Stripe.Subscription, origin: string) {
+  // The page follows the url, so the user lands where the card and the subscription can be changed.
+  return NextResponse.json(
+    {
+      error: 'You already have AI Coach Pro, but the billing page could not be opened. Please try again.',
+      url: await openBillingPage(stripe, billed, `${origin}/coach`),
+    },
+    { status: 409 }
+  )
 }
 
 export async function POST(request: NextRequest) {
@@ -132,21 +148,9 @@ export async function POST(request: NextRequest) {
       .maybeSingle()
     if (existingError) throw new Error(existingError.message)
 
-    // Open checkouts are closed first: one that is paid at this moment then counts as a subscription.
-    const customer = await findCustomer(stripe, user.id, user.email)
-    if (customer) await closeOpenCheckouts(stripe, customer)
-
-    // The page follows the url, so the user lands where the card and the subscription can be changed.
+    const origin = request.nextUrl.origin
     const billed = await findBilledSubscription(stripe, user.id, user.email, existing?.stripe_subscription_id)
-    if (billed) {
-      return NextResponse.json(
-        {
-          error: 'You already have AI Coach Pro, but the billing page could not be opened. Please try again.',
-          url: await openBillingPage(stripe, billed, `${request.nextUrl.origin}/coach`),
-        },
-        { status: 409 }
-      )
-    }
+    if (billed) return await answerAlreadyBilled(stripe, billed, origin)
 
     const body = await request.json().catch(() => ({})) as { promoCode?: string }
     const promoCode = body.promoCode?.trim() || ''
@@ -172,11 +176,11 @@ export async function POST(request: NextRequest) {
     }
 
     const priceId = await getOrCreatePrice()
-    const origin = request.nextUrl.origin
+    const customer = await findCustomer(stripe, user.id, user.email) ?? await createCustomer(stripe, user.id, user.email)
 
 
     const session = await stripe.checkout.sessions.create({
-      customer: customer ?? await createCustomer(stripe, user.id, user.email),
+      customer,
       mode: 'subscription',
       payment_method_types: ['card'],
       line_items: [{ price: priceId, quantity: 1 }],
@@ -194,7 +198,17 @@ export async function POST(request: NextRequest) {
       ...(promotionCodeId ? { discounts: [{ promotion_code: promotionCodeId }] } : {}),
     })
 
-    return NextResponse.json({ url: session.url })
+    const url = await keepNewestCheckout(stripe, customer)
+
+    // An earlier checkout can have been paid since the first check
+    const billedMeanwhile = await findBilledSubscription(stripe, user.id, user.email)
+    if (billedMeanwhile) {
+      await closeCheckout(stripe, session.id)
+      return await answerAlreadyBilled(stripe, billedMeanwhile, origin)
+    }
+
+    if (!url) throw new Error('The checkout was closed by another one')
+    return NextResponse.json({ url })
   } catch (error: unknown) {
     const testMode = await isTestMode()
     const errMsg = error instanceof Error ? error.message : String(error)

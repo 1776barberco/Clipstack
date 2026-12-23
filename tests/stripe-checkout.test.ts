@@ -28,6 +28,20 @@ let createCustomer: ReturnType<typeof vi.spyOn>
 // The subscriptions Stripe holds in the current mode, by id
 let atStripe: Record<string, { id: string; status: string; customer: string }>
 
+// The checkouts Stripe holds, oldest first
+type Session = { id: string; status: 'open' | 'expired' | 'complete'; customer: string; created: number; url: string }
+let sessions: Session[]
+const openSessions = () => sessions.filter((session) => session.status === 'open').map((session) => session.id)
+const addSession = (id: string, customer: string, created = 1_790_000_000) => {
+  sessions.push({ id, status: 'open', customer, created, url: `https://checkout.test/${id}` })
+  return sessions[sessions.length - 1]
+}
+const annAtStripe = () => vi.spyOn(stripe.customers, 'list').mockImplementation(() => list([{ id: 'cus_family', metadata: {} }, { id: 'cus_ann', metadata: { user_id: ANN } }]))
+const paid = (id: string) => {
+  sessions.find((session) => session.id === id)!.status = 'complete'
+  vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list([{ id: 'sub_1', status: 'active', customer: 'cus_ann', metadata: { user_id: ANN } }]))
+}
+
 beforeEach(async () => {
   vi.stubEnv('STRIPE_PRICE_ID', 'price_1')
   vi.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -41,9 +55,19 @@ beforeEach(async () => {
     return atStripe[id]
   }) as never)
   vi.spyOn(stripe.billingPortal.sessions, 'create').mockImplementation((async ({ customer }: { customer: string }) => ({ url: `https://billing.test/${customer}` })) as never)
-  vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation(() => list([]))
-  expire = vi.spyOn(stripe.checkout.sessions, 'expire').mockResolvedValue({} as never)
-  create = vi.spyOn(stripe.checkout.sessions, 'create').mockResolvedValue({ url: 'https://checkout.test/1' } as never)
+  sessions = []
+  vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation(((params: Stripe.Checkout.SessionListParams) => {
+    if (!params.customer) throw new Error('This would read the checkouts of all users')
+    return list(sessions.filter((session) => session.status === params.status && session.customer === params.customer).map((session) => ({ ...session })))
+  }) as never)
+  vi.spyOn(stripe.checkout.sessions, 'retrieve').mockImplementation((async (id: string) => sessions.find((session) => session.id === id)) as never)
+  expire = vi.spyOn(stripe.checkout.sessions, 'expire').mockImplementation((async (id: string) => {
+    const session = sessions.find((candidate) => candidate.id === id)!
+    if (session.status !== 'open') throw new Error('Only Checkout Sessions with a status in ["open"] can be expired.')
+    session.status = 'expired'
+  }) as never)
+  create = vi.spyOn(stripe.checkout.sessions, 'create').mockImplementation((async ({ customer }: { customer: string }) =>
+    addSession(`cs_${sessions.length + 1}`, customer, 1_800_000_000)) as never)
   createCustomer = vi.spyOn(stripe.customers, 'create').mockResolvedValue({ id: 'cus_new' } as never)
   createCustomer.mockClear()
   create.mockClear()
@@ -54,7 +78,7 @@ beforeEach(async () => {
 it('starts a checkout for a user without a subscription', async () => {
   const response = await startCheckout()
 
-  expect(await response.json()).toEqual({ url: 'https://checkout.test/1' })
+  expect(await response.json()).toEqual({ url: 'https://checkout.test/cs_1' })
   expect(create).toHaveBeenCalledTimes(1)
 })
 
@@ -85,17 +109,37 @@ it('lets a user come back after a cancellation', async () => {
 })
 
 it('closes an earlier unpaid checkout of the same user so that only one can be paid', async () => {
-  vi.spyOn(stripe.customers, 'list').mockImplementation(() => list([{ id: 'cus_family', metadata: {} }, { id: 'cus_ann', metadata: { user_id: ANN } }]))
-  const listSessions = vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation((params) => list(
-    (params as Stripe.Checkout.SessionListParams).customer === 'cus_ann' ? [{ id: 'cs_mine', metadata: { user_id: ANN } }] : []))
-  listSessions.mockClear()
-  await startCheckout()
+  annAtStripe()
+  addSession('cs_mine', 'cus_ann')
+  addSession('cs_someone_else', 'cus_other')
+  const response = await startCheckout()
 
-  expect(expire.mock.calls).toEqual([['cs_mine']])
+  expect(await response.json()).toEqual({ url: 'https://checkout.test/cs_3' })
+  expect(openSessions()).toEqual(['cs_someone_else', 'cs_3'])
   expect(createCustomer).not.toHaveBeenCalled()
-  // Never reads the open checkouts of all users
-  expect(listSessions.mock.calls.every(([params]) => (params as Stripe.Checkout.SessionListParams).customer)).toBe(true)
-  expect(create.mock.calls[0][0]).toMatchObject({ customer: 'cus_ann' })
+})
+
+it('leaves one checkout that can be paid when two start at the same moment', async () => {
+  const urls = await Promise.all([startCheckout(), startCheckout()].map(async (response) => (await (await response).json()).url))
+
+  const open = openSessions()
+  expect(open).toHaveLength(1)
+  expect(urls).toContain(`https://checkout.test/${open[0]}`)
+})
+
+it('does not sell a second subscription when an earlier checkout is paid while the new one is made', async () => {
+  annAtStripe()
+  addSession('cs_mine', 'cus_ann')
+  const makeSession = create.getMockImplementation()!
+  create.mockImplementation(async (params: unknown) => {
+    paid('cs_mine')
+    return makeSession(params)
+  })
+
+  const response = await startCheckout()
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ url: 'https://billing.test/cus_ann' })
+  expect(openSessions()).toEqual([])
 })
 
 it('keeps the key for a new customer within the 255 characters that Stripe allows', async () => {
@@ -132,31 +176,34 @@ it('still refuses when the billing page cannot be opened', async () => {
   expect(create).not.toHaveBeenCalled()
 })
 
-const withOpenCheckout = (statusNow: string) => {
-  vi.spyOn(stripe.customers, 'list').mockImplementation(() => list([{ id: 'cus_ann', metadata: { user_id: ANN } }]))
-  vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation(() => list([{ id: 'cs_mine' }]))
-  vi.spyOn(stripe.checkout.sessions, 'retrieve').mockImplementation((async () => ({ id: 'cs_mine', status: statusNow })) as never)
-  expire.mockRejectedValue(new Error('Only Checkout Sessions with a status in ["open"] can be expired.'))
-}
-
-it('starts a checkout when the earlier one has just expired', async () => {
-  withOpenCheckout('expired')
+it('starts a checkout when the earlier one expires at this moment', async () => {
+  annAtStripe()
+  addSession('cs_mine', 'cus_ann')
+  expire.mockImplementationOnce((async () => {
+    sessions[0].status = 'expired'
+    throw new Error('Only Checkout Sessions with a status in ["open"] can be expired.')
+  }) as never)
 
   expect((await startCheckout()).status).toBe(200)
+  expect(openSessions()).toEqual(['cs_2'])
 })
 
-it('does not sell a second subscription when the earlier checkout is paid at this moment', async () => {
-  withOpenCheckout('complete')
-  vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list(
-    expire.mock.calls.length ? [{ id: 'sub_1', status: 'active', customer: 'cus_ann', metadata: { user_id: ANN } }] : []))
+it('does not sell a second subscription when the earlier checkout is paid just before it is closed', async () => {
+  annAtStripe()
+  addSession('cs_mine', 'cus_ann')
+  expire.mockImplementationOnce((async () => {
+    paid('cs_mine')
+    throw new Error('Only Checkout Sessions with a status in ["open"] can be expired.')
+  }) as never)
 
   expect((await startCheckout()).status).toBe(409)
-  expect(create).not.toHaveBeenCalled()
+  expect(openSessions()).toEqual([])
 })
 
-it('does not start a second checkout while the earlier one cannot be closed', async () => {
-  withOpenCheckout('open')
+it('does not hand out a second checkout while the earlier one cannot be closed', async () => {
+  annAtStripe()
+  addSession('cs_mine', 'cus_ann')
+  expire.mockRejectedValue(new Error('Stripe is not available'))
 
   expect((await startCheckout()).status).toBe(500)
-  expect(create).not.toHaveBeenCalled()
 })
