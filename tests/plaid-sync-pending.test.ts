@@ -373,21 +373,21 @@ it('also reverses a shared expense only once', async () => {
   expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
 })
 
+const reconnectBank = async (item: string) => {
+  await queryAs(db, { role: 'authenticated', userId: ANN }, 'DELETE FROM plaid_items WHERE user_id = $1', [ANN])
+  await db.query("INSERT INTO plaid_items (user_id, plaid_item_id, access_token) VALUES ($1, $2, 'fake')", [ANN, item])
+}
+
 const disconnectSharedTip = async () => {
   const jar = await sharedTip()
-  await queryAs(db, { role: 'authenticated', userId: ANN }, 'DELETE FROM plaid_items WHERE user_id = $1', [ANN])
+  await reconnectBank('new')
   expect(await jarBalances(db, ANN)).toEqual({ Supplies: 40 })
-  await db.query("INSERT INTO plaid_items (user_id, plaid_item_id, access_token) VALUES ($1, 'new', 'fake')", [ANN])
   return jar
 }
 
-it.each([
-  { id: 'posted', pendingId: 'pending-1' },
-  { id: 'replacement', pendingId: 'replacement-pending' },
-  { id: 'fresh', pendingId: null },
-])('reconnects a shared tip as $id without a second deposit', async ({ id, pendingId }) => {
+it.each(['posted', 'replacement'])('reconnects a shared tip as %s via its pending ID without a second deposit', async id => {
   const jar = await disconnectSharedTip()
-  const added = [transaction(id, { amount: -40, pending_transaction_id: pendingId })]
+  const added = [transaction(id, { amount: -40, pending_transaction_id: 'pending-1' })]
   await feed(added)
   await feed(added)
   await db.query(`SELECT assign_plaid_income_to_buckets($1, id, $2)
@@ -409,22 +409,10 @@ it('keeps a distinct deposit reviewable alongside the original after reconnect',
   expect(await jarBalances(db, ANN)).toEqual({ Supplies: 40 })
 })
 
-it('does not identify a different tip by amount alone or guess between identical imports', async () => {
+it('restores both known rows of the first feed', async () => {
   await disconnectSharedTip()
-  await feed([
-    transaction('other-day', { amount: -40, date: '2026-12-02' }),
-    transaction('other-name', { amount: -40, name: 'Other' }),
-    transaction('first', { amount: -40 }),
-    transaction('second', { amount: -40 }),
-  ])
-  expect(await stored()).toEqual(Array(4).fill(expect.objectContaining({ review_status: 'needs_review' })))
-  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 40 })
-})
-
-it.each(['original', 'fresh'])('restores both rows of the first feed with %s ids', async (kind) => {
-  await disconnectSharedTip()
-  const pending = kind === 'original' ? 'pending-1' : 'new-pending'
-  const posted = kind === 'original' ? 'posted' : 'new-posted'
+  const pending = 'pending-1'
+  const posted = 'posted'
   await feed([
     transaction(posted, { amount: -40, pending_transaction_id: pending }),
     transaction(pending, { amount: -40, pending: true, date: '2026-11-30' }),
@@ -433,4 +421,76 @@ it.each(['original', 'fresh'])('restores both rows of the first feed with %s ids
   await feed([], [pending])
   expect((await db.query('SELECT amount FROM income_entries')).rows).toEqual([{ amount: 40 }])
   expect(await jarBalances(db, ANN)).toEqual({ Supplies: 40 })
+})
+
+const tip = (id: string, extra: object = {}) => transaction(id, { amount: -40, name: 'Square', ...extra })
+
+const reconnectWithReviewedTip = async (twoTips: boolean) => {
+  const rent = await addJar(db, ANN, 'Rent', 0)
+  await feed(twoTips ? [tip('A'), tip('B')] : [tip('A')], ['pending-1'])
+  await queryAs(db, { role: 'authenticated', userId: ANN },
+    "SELECT assign_plaid_income_to_buckets($1, id, $2) FROM plaid_transactions WHERE plaid_transaction_id = 'A'",
+    [ANN, { [rent]: 40 }])
+  const { rows: [entry] } = await db.query<{ id: string }>('SELECT id FROM income_entries')
+  await reconnectBank('second')
+  return entry.id
+}
+
+it.each([
+  { scenario: 'one page', added: [tip('newA'), tip('newB')] },
+  { scenario: 'two pages', firstPage: [tip('newB')], added: [tip('newA')] },
+  { scenario: 'separate syncs', added: [tip('newB')], later: [tip('newA')] },
+  { scenario: 'renamed tip', added: [tip('newA', { name: 'Square Inc' }), tip('newB')] },
+  { scenario: 'redated tip', added: [tip('newA', { date: '2026-12-02' }), tip('newB')] },
+  { scenario: 'only the unreviewed tip returns', added: [tip('newB')] },
+  { scenario: 'only the reviewed tip returns', added: [tip('newA')] },
+  { scenario: 'both IDs change', added: [tip('newA', { pending_transaction_id: 'newPending' })] },
+  { scenario: 'another bank reuses the account reference', twoTips: false, added: [tip('otherBank')] },
+])('keeps new transaction IDs separate from the reviewed tip: $scenario', async ({
+  added, firstPage = [], later = [], twoTips = true,
+}) => {
+  const entry = await reconnectWithReviewedTip(twoTips)
+  if (firstPage.length) {
+    const first = page(firstPage)
+    first.data.has_more = true
+    plaid.transactionsSync.mockResolvedValueOnce(first)
+  }
+  await feed(added)
+  if (later.length) await feed(later)
+
+  const ids = [...firstPage, ...added, ...later].map(t => t.transaction_id).sort()
+  const { rows } = await db.query('SELECT plaid_transaction_id, review_status, income_entry_id FROM plaid_transactions ORDER BY 1')
+  expect(rows).toEqual(ids.map(id => ({
+    plaid_transaction_id: id, review_status: 'needs_review', income_entry_id: null,
+  })))
+  const voided = ids.includes('newB') ? 'newB' : ids[0]
+  await feed([], [voided])
+  expect(await stored()).toEqual(ids.filter(id => id !== voided).map(id => ({
+    plaid_transaction_id: id, review_status: 'needs_review', expense_id: null,
+  })))
+  expect((await db.query('SELECT id, amount FROM income_entries')).rows).toEqual([{ id: entry, amount: 40 }])
+  expect((await db.query('SELECT transaction_id, income_entry_id FROM disconnected_reviews')).rows)
+    .toEqual([{ transaction_id: 'A', income_entry_id: entry }])
+  expect(await jarBalances(db, ANN)).toEqual({ Rent: 40 })
+})
+
+it('restores a known review through two reconnects and reverses the shared entry once', async () => {
+  const entry = await reconnectWithReviewedTip(false)
+  await feed([tip('P', { pending: true }), tip('A')])
+  expect((await db.query('SELECT plaid_transaction_id, review_status FROM plaid_transactions ORDER BY 1')).rows).toEqual([
+    { plaid_transaction_id: 'A', review_status: 'assigned' },
+    { plaid_transaction_id: 'P', review_status: 'needs_review' },
+  ])
+  const posted = tip('C', { pending_transaction_id: 'A' })
+  await feed([posted])
+  await reconnectBank('third')
+  expect((await db.query('SELECT transaction_id FROM disconnected_reviews')).rows).toHaveLength(2)
+  await feed([posted])
+  expect((await db.query('SELECT review_status, income_entry_id FROM plaid_transactions')).rows)
+    .toEqual([{ review_status: 'assigned', income_entry_id: entry }])
+  expect(await jarBalances(db, ANN)).toEqual({ Rent: 40 })
+  await feed([tip('A')])
+  await feed([], ['A', 'C'])
+  expect(await stored()).toEqual([])
+  expect(await jarBalances(db, ANN)).toEqual({ Rent: 0 })
 })

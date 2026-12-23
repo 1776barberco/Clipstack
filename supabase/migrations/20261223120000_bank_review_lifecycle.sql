@@ -6,10 +6,6 @@ CREATE TABLE public.disconnected_reviews (
   amount numeric(12,2) NOT NULL,
   income_entry_id uuid REFERENCES public.income_entries(id) ON DELETE CASCADE,
   expense_id uuid REFERENCES public.expenses(id) ON DELETE CASCADE,
-  account_ref text,
-  posted_on date,
-  entry_name text,
-  currency text,
   PRIMARY KEY (user_id, transaction_id),
   CHECK (num_nonnulls(income_entry_id, expense_id) = 1)
 );
@@ -39,13 +35,8 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM public.plaid_items WHERE id = OLD.plaid_item_id) THEN
-    INSERT INTO public.disconnected_reviews (
-      user_id, transaction_id, amount, income_entry_id, expense_id, account_ref, posted_on, entry_name, currency
-    ) VALUES (
-      OLD.user_id, OLD.plaid_transaction_id, OLD.amount, OLD.income_entry_id, OLD.expense_id,
-      OLD.raw->>'account_id', CASE WHEN NOT OLD.pending THEN OLD.date END, OLD.name,
-      COALESCE(OLD.iso_currency_code, OLD.unofficial_currency_code)
-    );
+    INSERT INTO public.disconnected_reviews (user_id, transaction_id, amount, income_entry_id, expense_id)
+    VALUES (OLD.user_id, OLD.plaid_transaction_id, OLD.amount, OLD.income_entry_id, OLD.expense_id);
   ELSIF OLD.income_entry_id IS NOT NULL THEN
     -- Both AFTER DELETE events can see the last reference gone in the same statement.
     PERFORM public.delete_income_entry(id, user_id) FROM public.income_entries
@@ -69,25 +60,6 @@ BEGIN
   SELECT transaction_id INTO candidate FROM public.disconnected_reviews
   WHERE user_id = NEW.user_id AND transaction_id IN (NEW.plaid_transaction_id, NEW.pending_transaction_id)
   ORDER BY (transaction_id = NEW.plaid_transaction_id) DESC LIMIT 1;
-
-  -- On first sync the bank may replace both ids. Only match a unique posted item
-  -- on the same account, with no competing transaction in the imported feed.
-  IF NOT FOUND AND NOT NEW.pending AND NEW.raw->>'account_id' IS NOT NULL
-     AND EXISTS (SELECT 1 FROM public.plaid_items WHERE id = NEW.plaid_item_id AND transactions_cursor IS NULL)
-  THEN
-    SELECT min(d.transaction_id) INTO candidate FROM public.disconnected_reviews d
-    WHERE d.user_id = NEW.user_id AND d.account_ref = NEW.raw->>'account_id'
-      AND d.posted_on = NEW.date AND d.amount = NEW.amount AND d.entry_name = NEW.name
-      AND d.currency IS NOT DISTINCT FROM COALESCE(NEW.iso_currency_code, NEW.unofficial_currency_code)
-      AND NOT EXISTS (
-        SELECT 1 FROM public.plaid_transactions t
-        WHERE t.user_id = NEW.user_id AND t.id <> NEW.id
-          AND (t.plaid_transaction_id = d.transaction_id OR
-               (t.plaid_account_id = NEW.plaid_account_id AND NOT t.pending
-                AND t.date = NEW.date AND t.amount = NEW.amount AND t.name = NEW.name))
-      )
-    HAVING count(*) = 1;
-  END IF;
   IF candidate IS NULL THEN RETURN NULL; END IF;
 
   DELETE FROM public.disconnected_reviews WHERE user_id = NEW.user_id AND transaction_id = candidate
