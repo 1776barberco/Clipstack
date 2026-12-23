@@ -42,7 +42,11 @@ export function useCoach(userId: string | undefined) {
     setError(null)
 
     try {
-      const res = await fetch('/api/coach/generate', { method: 'POST', credentials: 'include' })
+      const res = await fetch('/api/coach/generate', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone },
+      })
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))

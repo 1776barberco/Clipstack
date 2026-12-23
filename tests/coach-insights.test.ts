@@ -7,6 +7,8 @@ import { fakeSupabase } from './helpers/supabase'
 let db: PGlite
 let caller: Caller
 const generate = vi.fn()
+const admin = vi.fn()
+vi.mock('@/lib/admin', () => ({ isCoachAdmin: admin }))
 const insights = {
   weekly_recap: { title: 'Your week', body: 'A steady week' },
   jar_recommendation: { title: 'Your jars', body: 'Keep it up' },
@@ -20,18 +22,20 @@ vi.mock('@/lib/coach-ai', () => ({
 }))
 
 const { POST } = await import('@/app/api/coach/generate/route')
-const refresh = (body?: object) => POST(new NextRequest('https://tipjars.test/api/coach/generate', {
-  method: 'POST', body: JSON.stringify(body),
+const refresh = (body?: object, timeZone = 'UTC') => POST(new NextRequest('https://tipjars.test/api/coach/generate', {
+  method: 'POST', headers: { 'X-Time-Zone': timeZone }, body: JSON.stringify(body),
 }))
 
 beforeEach(async () => {
   db = await createDatabase()
   await db.exec("SET timezone = 'UTC'")
   caller = { role: 'authenticated', userId: ANN }
+  admin.mockReturnValue(false)
   generate.mockReset().mockResolvedValue({ text: JSON.stringify(insights), model: 'test' })
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   await db.close()
 })
 
@@ -70,14 +74,13 @@ it('uses the signed-in profile, jars and twelve weeks of activity for every call
   expect(generate.mock.calls[1][0].prompt).toBe(prompt)
 })
 
-it('counts 20 refreshes per account per UTC day independently of saved insights and chat', async () => {
+it('counts 20 refreshes per free account per UTC day independently of saved insights and chat', async () => {
   await db.query(`INSERT INTO coach_messages (user_id, role, content, created_at) VALUES
     ($1, 'system', 'insight_refresh', current_date - interval '1 second'),
     ($1, 'user', 'insight_refresh', now()), ($1, 'system', 'other', now())`, [ANN])
-  for (let n = 0; n < 19; n++) expect((await refresh({ prompt: 'sample' })).status).toBe(200)
-  const responses = await Promise.all([refresh({ prompt: 'sample' }), refresh({ prompt: 'sample' })])
-  expect(responses.map(r => r.status).sort()).toEqual([200, 429])
-  const limited = responses.find(r => r.status === 429)!
+  for (let n = 0; n < 20; n++) expect((await refresh({ prompt: 'sample' })).status).toBe(200)
+  const limited = await refresh(undefined, 'America/Los_Angeles')
+  expect(limited.status).toBe(429)
   expect((await limited.json()).error).toMatch(/20.*midnight UTC/)
   expect(generate).toHaveBeenCalledTimes(20)
 
@@ -109,4 +112,32 @@ it('returns a temporary error when the refresh record is unavailable', async () 
   await db.exec('ALTER TABLE coach_messages RENAME TO messages_offline')
   expect((await refresh({ prompt: 'sample' })).status).toBe(503)
   expect(generate).not.toHaveBeenCalled()
+})
+
+it.each(['active', 'trialing', 'admin'])('keeps %s refreshes unlimited and unmetered', async (plan) => {
+  if (plan === 'admin') admin.mockReturnValue(true)
+  else await db.query('INSERT INTO subscriptions (user_id, status) VALUES ($1, $2)', [ANN, plan])
+  await db.query(`INSERT INTO coach_messages (user_id, role, content)
+    SELECT $1, 'system', 'insight_refresh' FROM generate_series(1, 20)`, [ANN])
+  expect((await refresh()).status).toBe(200)
+  expect(generate).toHaveBeenCalledOnce()
+  expect((await db.query('SELECT count(id)::int AS used FROM coach_messages')).rows).toEqual([{ used: 20 }])
+})
+
+it('shows a retry message when recording a free refresh fails', async () => {
+  await db.exec('REVOKE INSERT ON coach_messages FROM authenticated')
+  const response = await refresh()
+  expect(response.status).toBe(503)
+  expect((await response.json()).error).toMatch(/try again/i)
+  expect(generate).not.toHaveBeenCalled()
+})
+
+it('starts the week on local Sunday and uses the local month', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-11-01T06:30:00Z'))
+  await db.query("INSERT INTO income_entries (user_id, amount, entry_date) VALUES ($1, 45, '2026-10-31')", [ANN])
+  expect((await refresh(undefined, 'America/Los_Angeles')).status).toBe(200)
+  expect(generate.mock.calls[0][0].prompt).toContain('THIS WEEK: $45.00 | 4-WEEK AVG: $45.00/week | MONTH: October')
+  expect((await refresh()).status).toBe(200)
+  expect(generate.mock.calls[1][0].prompt).toContain('THIS WEEK: $0.00 | 4-WEEK AVG: $45.00/week | MONTH: November')
 })

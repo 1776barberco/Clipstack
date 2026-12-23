@@ -104,9 +104,6 @@ Run the app and database tests with `npm test`. They apply every file in `supaba
 
 - `allocate_income_to_buckets()` - Auto-allocates income on insert
 - `get_stability_score()` - Calculates user's stability score
-- `begin_coach_refresh()` - Records one refresh in `coach_messages` and returns the signed-in user's coaching context. Apply migration `20261223110000_begin_coach_refresh.sql` before releasing the route.
-
-Send an empty POST to `/api/coach/generate`. The server builds the prompt. Each account gets 20 refreshes per UTC day, counted when generation starts. The card shows two insights per refresh on Free and four on Pro.
 
 ## Architecture
 
@@ -122,6 +119,8 @@ Send an empty POST to `/api/coach/generate`. The server builds the prompt. Each 
                         │ - booth-rent  │
                         └──────────────┘
 ```
+
+Send a bodyless POST to `/api/coach/generate`. The server builds the prompt from the signed-in account. The optional `X-Time-Zone` header sets the local Sunday and month for the recap. Free accounts get two insights per refresh and 20 refreshes per UTC day. Pro, trial and admin accounts get four insights per refresh with unlimited refreshes.
 
 ## Bucket System
 

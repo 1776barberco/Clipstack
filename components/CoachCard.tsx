@@ -203,7 +203,7 @@ export function CoachCard() {
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Personalized chat and all four insights per refresh
+                      Personalized chat, unlimited insights, and smarter money moves
                     </p>
                     <div className="mt-3 inline-flex items-center gap-1.5 bg-primary text-primary-foreground rounded-full px-4 py-1.5 text-xs font-medium">
                       <Sparkles className="h-3 w-3" />

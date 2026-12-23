@@ -2,8 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase/client'
-
-const ADMIN_EMAILS = ['apeltekci@gmail.com', 'vhugo9021@icloud.com']
+import { isCoachAdmin } from '@/lib/admin'
 
 export type SubscriptionStatus = 'active' | 'trialing' | 'past_due' | 'canceled' | 'inactive'
 
@@ -33,11 +32,8 @@ export function useSubscription(userId: string | undefined) {
       return
     }
 
-    // Check if user is admin
     const { data: authData } = await supabase.auth.getUser()
-    if (authData.user?.email && ADMIN_EMAILS.includes(authData.user.email.toLowerCase())) {
-      setIsAdmin(true)
-    }
+    setIsAdmin(isCoachAdmin(authData.user))
 
     const { data } = await supabase
       .from('subscriptions')
