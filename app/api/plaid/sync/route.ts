@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { RemovedTransaction, Transaction } from 'plaid'
+import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import type { Database, Json } from '@/types/supabase'
 
@@ -265,7 +266,9 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => ({}))
-    let query = supabase
+    // Only the service role can read the access token
+    const admin = createAdminClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
+    let query = admin
       .from('plaid_items')
       .select('id, access_token, transactions_cursor')
       .eq('user_id', user.id)

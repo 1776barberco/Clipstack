@@ -4,7 +4,9 @@ import { createClient } from '@/lib/supabase/server'
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url)
   const code = searchParams.get('code')
-  const next = searchParams.get('next') ?? '/dashboard'
+  const next = searchParams.get('next') ?? ''
+  // Only a path on this site
+  const path = /^\/(?![/\\])/.test(next) ? next : '/dashboard'
 
   if (code) {
     // Exchange the code server-side (works for email confirmations & password resets)
@@ -12,7 +14,7 @@ export async function GET(request: NextRequest) {
     const { error } = await supabase.auth.exchangeCodeForSession(code)
 
     if (!error) {
-      return NextResponse.redirect(`${origin}${next}`)
+      return NextResponse.redirect(`${origin}${path}`)
     }
 
     console.error('[auth/callback] Code exchange failed:', error.message)

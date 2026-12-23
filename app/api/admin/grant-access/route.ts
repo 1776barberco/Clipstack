@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { createClient } from '@supabase/supabase-js'
-import { isAdminEmail } from '@/lib/admin'
+import { isAdmin } from '@/lib/admin'
+import { getStripe, isTestMode } from '@/lib/stripe'
+import { findSubscriptions, isBilled } from '@/lib/subscriptions'
 
 export const dynamic = 'force-dynamic'
 
@@ -19,7 +21,7 @@ export async function POST(request: NextRequest) {
     })
 
     const { data: { user } } = await supabase.auth.getUser()
-    if (!user || !isAdminEmail(user.email)) {
+    if (!isAdmin(user)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
@@ -69,7 +71,7 @@ export async function DELETE(request: NextRequest) {
     })
 
     const { data: { user } } = await supabase.auth.getUser()
-    if (!user || !isAdminEmail(user.email)) {
+    if (!isAdmin(user)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
@@ -80,10 +82,31 @@ export async function DELETE(request: NextRequest) {
 
     const adminSupabase = createClient(supabaseUrl, process.env.SUPABASE_SERVICE_ROLE_KEY!)
 
-    await adminSupabase
+    const stripe = await getStripe()
+    if (!stripe) {
+      return NextResponse.json({ error: 'Stripe not configured' }, { status: 503 })
+    }
+
+    const [{ data: account, error: accountError }, { data: stored, error: storedError }] = await Promise.all([
+      adminSupabase.auth.admin.getUserById(user_id),
+      adminSupabase.from('subscriptions').select('stripe_subscription_id').eq('user_id', user_id).maybeSingle(),
+    ])
+    if (accountError || storedError) throw accountError ?? storedError
+
+    const storedId = stored?.stripe_subscription_id
+    const subscriptions = await findSubscriptions(stripe, user_id, account.user?.email, storedId)
+    if (storedId && !subscriptions.some((sub) => sub.id === storedId) && await isTestMode()) {
+      return NextResponse.json({ error: 'This subscription is not in test mode. Switch Stripe to live mode first.' }, { status: 409 })
+    }
+
+    // Stripe goes first, because the webhook saves what Stripe holds.
+    for (const subscription of subscriptions.filter(isBilled)) await stripe.subscriptions.cancel(subscription.id)
+
+    const { error } = await adminSupabase
       .from('subscriptions')
       .update({ status: 'canceled', updated_at: new Date().toISOString() })
       .eq('user_id', user_id)
+    if (error) throw error
 
     return NextResponse.json({ revoked: true })
   } catch (error) {

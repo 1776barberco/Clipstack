@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { createClient } from '@supabase/supabase-js'
-import { isAdminEmail } from '@/lib/admin'
+import { isAdmin } from '@/lib/admin'
 
 export const dynamic = 'force-dynamic'
 
@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
 
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     console.log('Admin stats auth:', { userId: user?.id, email: user?.email, authError: authError?.message })
-    if (!user || !isAdminEmail(user.email)) {
+    if (!isAdmin(user)) {
       return NextResponse.json({ error: 'Forbidden', debug: { hasUser: !!user, email: user?.email } }, { status: 403 })
     }
 

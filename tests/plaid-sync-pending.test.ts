@@ -8,6 +8,7 @@ let db: PGlite
 const plaid = vi.hoisted(() => ({ transactionsSync: vi.fn(), accountsBalanceGet: vi.fn() }))
 
 vi.mock('@/lib/plaid', () => ({ assertPlaidConfigured: () => undefined, plaidClient: plaid }))
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => fakeSupabase(db, { role: 'service_role' }) }))
 let beforeDelete: (() => Promise<void>) | undefined
 let beforeTransfer: (() => Promise<void>) | undefined
 let longestFilter = 0

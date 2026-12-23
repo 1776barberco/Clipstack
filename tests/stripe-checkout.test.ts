@@ -27,7 +27,7 @@ let expire: ReturnType<typeof vi.spyOn>
 let createCustomer: ReturnType<typeof vi.spyOn>
 
 // The subscriptions Stripe holds in the current mode, by id
-let atStripe: Record<string, { id: string; status: string; customer: string }>
+let atStripe: Record<string, { id: string; status: string; customer: string; trial_start?: number }>
 
 // The checkouts Stripe holds, oldest first
 type Session = { id: string; status: 'open' | 'expired' | 'complete'; customer: string; created: number; url: string; metadata: Stripe.Metadata }
@@ -107,6 +107,35 @@ it('lets a user come back after a cancellation', async () => {
   vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list([{ id: 'sub_1', status: 'canceled', metadata: { user_id: ANN } }]))
 
   expect((await startCheckout()).status).toBe(200)
+})
+
+const trialDays = () => (create.mock.calls[0][0] as Stripe.Checkout.SessionCreateParams).subscription_data?.trial_period_days
+
+it('gives a trial to a user who has not had one', async () => {
+  annAtStripe()
+  vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list([
+    { id: 'sub_promo', status: 'canceled', trial_start: null, metadata: { user_id: ANN } },
+    { id: 'sub_family', status: 'canceled', trial_start: 1_780_000_000, metadata: { user_id: 'someone-else' } },
+  ]))
+
+  expect((await startCheckout()).status).toBe(200)
+  expect(trialDays()).toBe(7)
+})
+
+it('gives one trial per user', async () => {
+  annAtStripe()
+  vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list([{ id: 'sub_1', status: 'canceled', trial_start: 1_780_000_000, metadata: { user_id: ANN } }]))
+
+  expect((await startCheckout()).status).toBe(200)
+  expect(trialDays()).toBeUndefined()
+})
+
+it('remembers the trial after the user changed the email address', async () => {
+  await db.query(`INSERT INTO subscriptions (user_id, status, stripe_customer_id, stripe_subscription_id) VALUES ($1, 'canceled', 'cus_1', 'sub_1')`, [ANN])
+  atStripe.sub_1 = { id: 'sub_1', status: 'canceled', customer: 'cus_1', trial_start: 1_780_000_000 }
+
+  expect((await startCheckout()).status).toBe(200)
+  expect(trialDays()).toBeUndefined()
 })
 
 it('closes an earlier unpaid checkout of the same user so that only one can be paid', async () => {

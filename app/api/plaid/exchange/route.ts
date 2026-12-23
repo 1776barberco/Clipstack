@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server'
+import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { assertPlaidConfigured, plaidClient } from '@/lib/plaid'
+import type { Database } from '@/types/supabase'
 
 export const dynamic = 'force-dynamic'
 
@@ -25,7 +27,9 @@ export async function POST(request: NextRequest) {
     const itemResponse = await plaidClient.itemGet({ access_token })
     const item = itemResponse.data.item
 
-    const { data: plaidItem, error: itemError } = await supabase
+    // Only the service role can read the access token
+    const admin = createAdminClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
+    const { data: plaidItem, error: itemError } = await admin
       .from('plaid_items')
       .upsert({
         user_id: user.id,
