@@ -16,6 +16,7 @@ type SubscriptionWithPeriods = Stripe.Subscription & {
   }
 }
 
+// Older API versions put the subscription on the invoice itself
 type InvoiceWithSubscription = Stripe.Invoice & {
   subscription?: string | Stripe.Subscription | null
 }
@@ -28,7 +29,8 @@ function getSubscriptionPeriod(subscription: SubscriptionWithPeriods) {
 }
 
 function getSubscriptionId(invoice: InvoiceWithSubscription) {
-  return typeof invoice.subscription === 'string' ? invoice.subscription : invoice.subscription?.id
+  const subscription = invoice.parent?.subscription_details?.subscription ?? invoice.subscription
+  return typeof subscription === 'string' ? subscription : subscription?.id
 }
 
 // Use service_role to bypass RLS — only webhooks can write to subscriptions
@@ -71,6 +73,59 @@ async function upsertSubscription(
   }
 }
 
+function toStoredStatus(status: Stripe.Subscription.Status) {
+  switch (status) {
+    case 'active':
+    case 'trialing':
+    case 'past_due':
+      return status
+    case 'canceled':
+    case 'unpaid':
+      return 'canceled'
+    default:
+      return 'inactive'
+  }
+}
+
+async function getStoredSubscriptionId(userId: string) {
+  const { data, error } = await getAdminSupabase()
+    .from('subscriptions')
+    .select('stripe_subscription_id')
+    .eq('user_id', userId)
+    .maybeSingle()
+
+  if (error) throw new Error(`Could not read the subscription: ${error.message}`)
+  return data?.stripe_subscription_id as string | null | undefined
+}
+
+// Stripe does not deliver events in order and can deliver them again days later, so an event
+// only says which subscription changed. What gets saved is what Stripe holds right now.
+async function syncSubscription(stripe: Stripe, subscriptionId: string, checkoutUserId?: string) {
+  const sub = await stripe.subscriptions.retrieve(subscriptionId) as SubscriptionWithPeriods
+  const userId = sub.metadata?.user_id ?? checkoutUserId
+  if (!userId) return
+
+  const status = toStoredStatus(sub.status)
+
+  // There is one row per user. A subscription that gives no access must not replace another one.
+  if (status !== 'active' && status !== 'trialing') {
+    const storedId = await getStoredSubscriptionId(userId)
+    if (storedId && storedId !== sub.id) return
+  }
+
+  const { periodStart, periodEnd } = getSubscriptionPeriod(sub)
+
+  await upsertSubscription(userId, {
+    stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
+    stripe_subscription_id: sub.id,
+    status,
+    current_period_start: periodStart ? new Date(periodStart * 1000).toISOString() : new Date().toISOString(),
+    current_period_end: periodEnd ? new Date(periodEnd * 1000).toISOString() : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    trial_end: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,
+    cancel_at_period_end: sub.cancel_at_period_end ?? false,
+  })
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.text()
@@ -102,100 +157,21 @@ export async function POST(request: NextRequest) {
     switch (event.type) {
       case 'checkout.session.completed': {
         const session = event.data.object as Stripe.Checkout.Session
-        const userId = session.metadata?.user_id
-        console.log('[Webhook] checkout.session.completed — userId:', userId, 'subscription:', session.subscription)
-        if (!userId) break
-
-        if (session.subscription) {
-          try {
-            const sub = await stripe.subscriptions.retrieve(session.subscription as string) as SubscriptionWithPeriods
-            console.log('[Webhook] Retrieved subscription:', sub.id, 'status:', sub.status)
-            
-            // Handle both old and new Stripe API shapes for period fields
-            const { periodStart, periodEnd } = getSubscriptionPeriod(sub)
-            
-            await upsertSubscription(userId, {
-              stripe_customer_id: session.customer as string,
-              stripe_subscription_id: sub.id,
-              status: sub.status === 'trialing' ? 'trialing' : 'active',
-              current_period_start: periodStart ? new Date(periodStart * 1000).toISOString() : new Date().toISOString(),
-              current_period_end: periodEnd ? new Date(periodEnd * 1000).toISOString() : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-              trial_end: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,
-              cancel_at_period_end: sub.cancel_at_period_end ?? false,
-            })
-            console.log('[Webhook] Subscription upserted for user:', userId)
-          } catch (subErr) {
-            console.error('[Webhook] Error processing checkout subscription:', subErr)
-            throw subErr
-          }
-        }
+        const subscriptionId = typeof session.subscription === 'string' ? session.subscription : session.subscription?.id
+        if (subscriptionId) await syncSubscription(stripe, subscriptionId, session.metadata?.user_id)
         break
       }
 
-      case 'invoice.paid': {
-        const invoice = event.data.object as InvoiceWithSubscription
-        const subId = getSubscriptionId(invoice)
-        if (!subId) break
-
-        const sub = await stripe.subscriptions.retrieve(subId) as SubscriptionWithPeriods
-        const userId = sub.metadata?.user_id
-        if (!userId) break
-
-        const { periodStart, periodEnd } = getSubscriptionPeriod(sub)
-
-        await upsertSubscription(userId, {
-          status: 'active',
-          current_period_start: periodStart ? new Date(periodStart * 1000).toISOString() : new Date().toISOString(),
-          current_period_end: periodEnd ? new Date(periodEnd * 1000).toISOString() : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-          trial_end: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,
-          cancel_at_period_end: sub.cancel_at_period_end ?? false,
-        })
-        break
-      }
-
+      case 'invoice.paid':
       case 'invoice.payment_failed': {
-        const invoice = event.data.object as InvoiceWithSubscription
-        const subId = getSubscriptionId(invoice)
-        if (!subId) break
-
-        const sub = await stripe.subscriptions.retrieve(subId) as SubscriptionWithPeriods
-        const userId = sub.metadata?.user_id
-        if (!userId) break
-
-        await upsertSubscription(userId, { status: 'past_due' })
+        const subscriptionId = getSubscriptionId(event.data.object as InvoiceWithSubscription)
+        if (subscriptionId) await syncSubscription(stripe, subscriptionId)
         break
       }
 
+      case 'customer.subscription.updated':
       case 'customer.subscription.deleted': {
-        const sub = event.data.object as Stripe.Subscription
-        const userId = sub.metadata?.user_id
-        if (!userId) break
-
-        await upsertSubscription(userId, { status: 'canceled' })
-        break
-      }
-
-      case 'customer.subscription.updated': {
-        const sub = event.data.object as SubscriptionWithPeriods
-        const userId = sub.metadata?.user_id
-        if (!userId) break
-
-        let status: string = sub.status
-        if (status === 'trialing') status = 'trialing'
-        else if (status === 'active') status = 'active'
-        else if (status === 'past_due') status = 'past_due'
-        else if (status === 'canceled' || status === 'unpaid') status = 'canceled'
-        else status = 'inactive'
-
-        const { periodStart, periodEnd } = getSubscriptionPeriod(sub)
-
-        await upsertSubscription(userId, {
-          status,
-          current_period_start: periodStart ? new Date(periodStart * 1000).toISOString() : new Date().toISOString(),
-          current_period_end: periodEnd ? new Date(periodEnd * 1000).toISOString() : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-          trial_end: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,
-          cancel_at_period_end: sub.cancel_at_period_end ?? false,
-        })
+        await syncSubscription(stripe, (event.data.object as Stripe.Subscription).id)
         break
       }
     }
