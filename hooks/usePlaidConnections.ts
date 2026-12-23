@@ -133,8 +133,8 @@ export function usePlaidConnections(userId?: string) {
     try {
       const response = await fetch('/api/plaid/sync', { method: 'POST' })
       const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(payload.error ?? 'Plaid sync failed')
       await load()
+      if (!response.ok) throw new Error(payload.error ?? 'Plaid sync failed')
       return payload
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Plaid sync failed'
