@@ -1,7 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite'
 import { NextRequest } from 'next/server'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { ANN, addJar, createDatabase, jarBalances } from './helpers/db'
+import { ANN, BOB, addJar, createDatabase, jarBalances, queryAs } from './helpers/db'
 import { fakeSupabase } from './helpers/supabase'
 
 let db: PGlite
@@ -236,4 +236,100 @@ it('looks up a large sync in parts, because the ids are sent in the address of t
 
   expect((await sync()).status).toBe(200)
   expect(longestFilter).toBeLessThanOrEqual(200)
+})
+
+const review = async (type: 'income' | 'expense') => {
+  const jar = await addJar(db, ANN, 'Supplies', 100)
+  const { rows: [tx] } = await db.query<{ id: string }>(
+    "UPDATE plaid_transactions SET amount = $1, transaction_type = $2, date = '2026-11-30' RETURNING id",
+    [type === 'income' ? -40 : 25, type])
+  if (type === 'income') await db.query('SELECT assign_plaid_income_to_buckets($1, $2, $3)', [ANN, tx.id, { [jar]: 40 }])
+  else await db.query('SELECT assign_plaid_expense_to_bucket($1, $2, $3)', [ANN, tx.id, jar])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: type === 'income' ? 40 : -25 })
+  return { jar, id: tx.id }
+}
+
+it.each(['income', 'expense'] as const)('reverses a voided %s exactly once', async (type) => {
+  await review(type)
+  const removed = page([], ['pending-1'])
+  plaid.transactionsSync.mockResolvedValueOnce(removed).mockResolvedValueOnce(removed)
+  expect((await Promise.all([sync(), sync()])).map(r => r.status)).toEqual([200, 200])
+  expect(await stored()).toEqual([])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
+  for (const table of ['income_entries', 'expenses', 'plaid_transaction_allocations']) {
+    expect((await db.query('SELECT id FROM ' + table)).rows).toEqual([])
+  }
+})
+
+it.each(['income', 'expense'] as const)('uses the posting date for reviewed %s', async (type) => {
+  await review(type)
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('posted', {
+    amount: type === 'income' ? -40 : 25, pending_transaction_id: 'pending-1',
+  })], ['pending-1']))
+  expect((await sync()).status).toBe(200)
+  const table = type === 'income' ? 'income_entries' : 'expenses'
+  expect((await db.query('SELECT entry_date FROM ' + table)).rows).toEqual([{ entry_date: '2026-12-01' }])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: type === 'income' ? 40 : -25 })
+})
+
+it('reopens a deleted tip for one new review', async () => {
+  const { id, jar } = await review('income')
+  await queryAs(db, { role: 'authenticated', userId: ANN }, 'SELECT delete_income_entry(id, $1) FROM income_entries', [ANN])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
+  expect(await stored()).toMatchObject([{ review_status: 'needs_review' }])
+  await db.query('SELECT assign_plaid_income_to_buckets($1, $2, $3)', [ANN, id, { [jar]: 40 }])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 40 })
+  expect((await db.query('SELECT amount FROM plaid_transaction_allocations')).rows).toEqual([{ amount: 40 }])
+})
+
+const reconnect = async (rows: object[]) => {
+  await queryAs(db, { role: 'authenticated', userId: ANN }, 'DELETE FROM plaid_items WHERE user_id = $1', [ANN])
+  expect(await stored()).toEqual([])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: -25 })
+  await db.query("INSERT INTO plaid_items (user_id, plaid_item_id, access_token) VALUES ($1, 'new', 'fake')", [ANN])
+  plaid.transactionsSync.mockResolvedValueOnce(page(rows))
+  expect((await sync()).status).toBe(200)
+}
+
+it('keeps only the same expense reviewed on reconnect, including on a later void', async () => {
+  const { jar } = await review('expense')
+  await reconnect([transaction('pending-1', { pending: true }), transaction('different', {})])
+  await db.query("SELECT assign_plaid_expense_to_bucket($1, id, $2) FROM plaid_transactions WHERE review_status = 'needs_review'", [ANN, jar])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: -50 })
+  plaid.transactionsSync.mockResolvedValueOnce(page([], ['pending-1']))
+  expect((await sync()).status).toBe(200)
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: -25 })
+})
+
+it('reopens a changed posting on reconnect and restores the original debit', async () => {
+  await review('expense')
+  await reconnect([transaction('posted', { amount: 30, pending_transaction_id: 'pending-1' })])
+  expect(await stored()).toMatchObject([{ review_status: 'needs_review' }])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
+})
+
+it('rolls a void back if the linked entry cannot be removed', async () => {
+  await review('income')
+  await db.exec(`
+    CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'blocked deletion'; END; $$;
+    CREATE TRIGGER refuse_delete BEFORE DELETE ON income_entries FOR EACH ROW EXECUTE FUNCTION refuse_delete();
+  `)
+  await expect(queryAs(db, { role: 'authenticated', userId: ANN },
+    'DELETE FROM plaid_transactions WHERE user_id = $1', [ANN])).rejects.toThrow('blocked deletion')
+  expect(await stored()).toMatchObject([{ review_status: 'assigned' }])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 40 })
+  expect((await db.query('SELECT amount FROM plaid_transaction_allocations')).rows).toEqual([{ amount: 40 }])
+})
+
+it('keeps disconnected tips private and forgets the link when the tip is deleted', async () => {
+  await review('income')
+  const ann = { role: 'authenticated', userId: ANN } as const
+  await queryAs(db, ann, 'DELETE FROM plaid_items WHERE user_id = $1', [ANN])
+  const links = 'SELECT transaction_id FROM disconnected_reviews'
+  expect(await queryAs(db, ann, links)).toHaveLength(1)
+  expect(await queryAs(db, { role: 'authenticated', userId: BOB }, links)).toEqual([])
+  await queryAs(db, ann, 'SELECT delete_income_entry(id, $1) FROM income_entries', [ANN])
+  expect(await queryAs(db, ann, links)).toEqual([])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
 })
