@@ -39,6 +39,8 @@ async function refreshAccountBalances(supabase: SupabaseClient, userId: string, 
   return accounts.length
 }
 
+type AssignedReview = { id: string; expense_id: string | null; income_entry_id: string | null }
+
 async function deleteEntry(supabase: SupabaseClient, userId: string, table: 'expenses' | 'income_entries', id: string) {
   const { error } = table === 'expenses'
     ? await supabase.rpc('delete_expense_entry' as never, { p_expense_id: id, p_user_id: userId } as never)
@@ -50,40 +52,72 @@ async function deleteEntry(supabase: SupabaseClient, userId: string, table: 'exp
   if (entryError || entry) throw error
 }
 
-// The amount can change when a transaction posts, for example when a tip is added to a card payment.
-// The old amount is taken back out of the jars, and the user reviews the final one.
-async function undoAssignment(supabase: SupabaseClient, userId: string, review: { expense_id: string | null; income_entry_id: string | null }) {
-  if (review.expense_id) await deleteEntry(supabase, userId, 'expenses', review.expense_id)
-  if (review.income_entry_id) await deleteEntry(supabase, userId, 'income_entries', review.income_entry_id)
+// The row can have a copy while a review moves from a pending to a posted transaction, so every row
+// with the same entry goes back to review.
+async function undoAssignment(supabase: SupabaseClient, userId: string, review: AssignedReview) {
+  const ids = [review.id]
+  for (const [column, table] of [['expense_id', 'expenses'], ['income_entry_id', 'income_entries']] as const) {
+    const entryId = review[column]
+    if (!entryId) continue
+
+    const { data: linked, error: linkedError } = await supabase.from('plaid_transactions').select('id').eq(column, entryId)
+    if (linkedError) throw linkedError
+    ids.push(...linked.map((row) => row.id))
+
+    await deleteEntry(supabase, userId, table, entryId)
+  }
+
+  const { error: allocationsError } = await supabase.from('plaid_transaction_allocations').delete().in('plaid_transaction_id', ids)
+  if (allocationsError) throw allocationsError
+
+  const { error: reviewError } = await supabase
+    .from('plaid_transactions')
+    .update({ review_status: 'needs_review', expense_id: null, income_entry_id: null, matched_bucket_id: null, assignment_note: null, assigned_at: null })
+    .in('id', ids)
+  if (reviewError) throw reviewError
+}
+
+// The amount can change after a transaction was assigned, for example when a tip is added to a card
+// payment. The old amount is taken back out of the jars, and the user reviews the new one.
+async function reopenChangedAmounts(supabase: SupabaseClient, userId: string, transactions: Transaction[]) {
+  const amounts = new Map(transactions.map((transaction) => [transaction.transaction_id, transaction.amount]))
+  for (const { pending_transaction_id: pendingId, amount } of transactions) if (pendingId) amounts.set(pendingId, amount)
+
+  const plaidIds = Array.from(amounts.keys())
+  for (let start = 0; start < plaidIds.length; start += 200) {
+    const { data: assigned, error } = await supabase
+      .from('plaid_transactions')
+      .select('id, plaid_transaction_id, amount, expense_id, income_entry_id')
+      .in('plaid_transaction_id', plaidIds.slice(start, start + 200))
+      .eq('review_status', 'assigned')
+
+    if (error) throw error
+    for (const review of assigned) {
+      if (Number(review.amount) !== amounts.get(review.plaid_transaction_id)) await undoAssignment(supabase, userId, review)
+    }
+  }
 }
 
 // When a pending transaction posts, Plaid removes it and sends a new one with a new id. The review
 // moves to the new one, or the user would be asked again and the money would be counted twice.
-async function carryOverReviews(supabase: SupabaseClient, userId: string, transactions: Transaction[]) {
+async function carryOverReviews(supabase: SupabaseClient, transactions: Transaction[]) {
   const postedByPendingId = new Map(transactions.flatMap((transaction) =>
-    transaction.pending_transaction_id ? [[transaction.pending_transaction_id, transaction] as const] : []))
+    transaction.pending_transaction_id ? [[transaction.pending_transaction_id, transaction.transaction_id] as const] : []))
   if (!postedByPendingId.size) return
 
   const { data: reviewed, error: reviewedError } = await supabase
     .from('plaid_transactions')
-    .select('id, plaid_transaction_id, amount, transaction_type, review_status, income_entry_id, expense_id, matched_bucket_id, assignment_note, assigned_at')
+    .select('id, plaid_transaction_id, transaction_type, review_status, income_entry_id, expense_id, matched_bucket_id, assignment_note, assigned_at')
     .in('plaid_transaction_id', Array.from(postedByPendingId.keys()))
     .neq('review_status', 'needs_review')
 
   if (reviewedError) throw reviewedError
 
-  for (const { id: pendingId, plaid_transaction_id: pendingPlaidId, amount: pendingAmount, ...review } of reviewed ?? []) {
-    const postedTransaction = postedByPendingId.get(pendingPlaidId)!
-
-    if (review.review_status === 'assigned' && Number(pendingAmount) !== postedTransaction.amount) {
-      await undoAssignment(supabase, userId, review)
-      continue
-    }
-
+  for (const { id: pendingId, plaid_transaction_id: pendingPlaidId, ...review } of reviewed ?? []) {
     const { data: posted, error: postedError } = await supabase
       .from('plaid_transactions')
       .select('id')
-      .eq('plaid_transaction_id', postedTransaction.transaction_id)
+      .eq('plaid_transaction_id', postedByPendingId.get(pendingPlaidId)!)
       .single()
 
     if (postedError) throw postedError
@@ -173,13 +207,15 @@ async function syncItem(supabase: SupabaseClient, userId: string, item: { id: st
       }]
     })
 
+    await reopenChangedAmounts(supabase, userId, allTransactions)
+
     const { error: upsertError } = await supabase
       .from('plaid_transactions')
       .upsert(transactionRows, { onConflict: 'plaid_transaction_id' })
 
     if (upsertError) throw upsertError
 
-    await carryOverReviews(supabase, userId, allTransactions)
+    await carryOverReviews(supabase, allTransactions)
   }
 
   if (removed.length) {

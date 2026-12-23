@@ -102,3 +102,36 @@ it.each(['expense', 'income'])('takes an assigned %s back once when two syncs ov
   expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
   expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
 })
+
+it('asks again when the amount already changed while the transaction was pending', async () => {
+  const jar = await addJar(db, ANN, 'Supplies', 100)
+  const { rows: [pending] } = await db.query<{ id: string }>('SELECT id FROM plaid_transactions')
+  await db.query('SELECT assign_plaid_expense_to_bucket($1, $2, $3)', [ANN, pending.id, jar])
+
+  const changed = page([])
+  plaid.transactionsSync.mockResolvedValueOnce({ data: { ...changed.data, modified: [transaction('pending-1', { amount: 30, pending: true })] } })
+  await sync()
+  expect(await stored()).toEqual([{ plaid_transaction_id: 'pending-1', review_status: 'needs_review', expense_id: null }])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
+  expect((await db.query('SELECT id FROM plaid_transaction_allocations')).rows).toEqual([])
+
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('posted-1', { amount: 30, pending_transaction_id: 'pending-1' })], ['pending-1']))
+  await sync()
+  expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
+})
+
+it('asks again when the amount changes after another sync has moved the review to the posted transaction', async () => {
+  const jar = await addJar(db, ANN, 'Supplies', 100)
+  const { rows: [pending] } = await db.query<{ id: string }>('SELECT id FROM plaid_transactions')
+  await db.query('SELECT assign_plaid_expense_to_bucket($1, $2, $3)', [ANN, pending.id, jar])
+
+  // The other sync has moved the review but has not removed the pending transaction yet
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('posted-1', { pending_transaction_id: 'pending-1' })]))
+  await sync()
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('posted-1', { amount: 30, pending_transaction_id: 'pending-1' })], ['pending-1']))
+  expect((await sync()).status).toBe(200)
+
+  expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
+  expect((await db.query('SELECT id FROM plaid_transaction_allocations')).rows).toEqual([])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
+})
