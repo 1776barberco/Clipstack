@@ -13,18 +13,28 @@ vi.mock('@supabase/ssr', () => ({ createServerClient: () => fakeSupabase(db, { r
 
 const { POST } = await import('@/app/api/stripe/checkout/route')
 
-const list = (data: unknown[]) => Promise.resolve({ data, has_more: false }) as never
+const list = (data: unknown[]) =>
+  Object.assign(Promise.resolve({ data, has_more: false }), { async *[Symbol.asyncIterator]() { yield* data } }) as never
 const startCheckout = () => POST(new NextRequest('https://tipjars.test/api/stripe/checkout', { method: 'POST', body: '{}' }))
 
 let create: ReturnType<typeof vi.spyOn>
 let expire: ReturnType<typeof vi.spyOn>
 
+// The subscriptions Stripe holds in the current mode, by id
+let atStripe: Record<string, { id: string; status: string; customer: string }>
+
 beforeEach(async () => {
   vi.stubEnv('STRIPE_PRICE_ID', 'price_1')
   vi.spyOn(console, 'log').mockImplementation(() => undefined)
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  atStripe = {}
   vi.spyOn(stripe.customers, 'list').mockImplementation(() => list([]))
   vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list([]))
+  vi.spyOn(stripe.subscriptions, 'retrieve').mockImplementation((async (id: string) => {
+    if (!atStripe[id]) throw new Stripe.errors.StripeInvalidRequestError({ code: 'resource_missing', message: `No such subscription: ${id}` } as never)
+    return atStripe[id]
+  }) as never)
+  vi.spyOn(stripe.billingPortal.sessions, 'create').mockImplementation((async ({ customer }: { customer: string }) => ({ url: `https://billing.test/${customer}` })) as never)
   vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation(() => list([]))
   expire = vi.spyOn(stripe.checkout.sessions, 'expire').mockResolvedValue({} as never)
   create = vi.spyOn(stripe.checkout.sessions, 'create').mockResolvedValue({ url: 'https://checkout.test/1' } as never)
@@ -42,14 +52,17 @@ it('starts a checkout for a user without a subscription', async () => {
 
 it.each(['active', 'trialing', 'past_due'])('does not sell a second subscription to a user whose first one is %s', async (status) => {
   await db.query(`INSERT INTO subscriptions (user_id, status, stripe_customer_id, stripe_subscription_id) VALUES ($1, $2, 'cus_1', 'sub_1')`, [ANN, status])
+  atStripe.sub_1 = { id: 'sub_1', status, customer: 'cus_1' }
 
-  expect((await startCheckout()).status).toBe(409)
+  const response = await startCheckout()
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ url: 'https://billing.test/cus_1' })
   expect(create).not.toHaveBeenCalled()
 })
 
 it('does not sell a second subscription while the webhook for the first one is still missing', async () => {
   vi.spyOn(stripe.customers, 'list').mockImplementation(() => list([{ id: 'cus_1' }]))
-  vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list([{ id: 'sub_1', status: 'active', metadata: { user_id: ANN } }]))
+  vi.spyOn(stripe.subscriptions, 'list').mockImplementation(() => list([{ id: 'sub_1', status: 'active', customer: 'cus_1', metadata: { user_id: ANN } }]))
 
   expect((await startCheckout()).status).toBe(409)
   expect(create).not.toHaveBeenCalled()
@@ -64,11 +77,30 @@ it('lets a user come back after a cancellation', async () => {
 })
 
 it('closes an earlier unpaid checkout so that only one can be paid', async () => {
-  vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation(() => list([
+  // Stripe fills in customer_details only once a checkout is completed or expired
+  vi.spyOn(stripe.checkout.sessions, 'list').mockImplementation((params) => list(params && 'customer_details' in params ? [] : [
     { id: 'cs_mine', metadata: { user_id: ANN } },
-    { id: 'cs_other_app', metadata: {} },
+    { id: 'cs_someone_else', metadata: { user_id: 'someone-else' } },
   ]))
   await startCheckout()
 
   expect(expire.mock.calls).toEqual([['cs_mine']])
+})
+
+it('sells a live subscription to a user whose stored one was bought in test mode', async () => {
+  await db.query(`INSERT INTO subscriptions (user_id, status, stripe_customer_id, stripe_subscription_id) VALUES ($1, 'active', 'cus_test', 'sub_test_mode')`, [ANN])
+
+  expect((await startCheckout()).status).toBe(200)
+  expect(create).toHaveBeenCalledTimes(1)
+})
+
+it('still refuses when the billing page cannot be opened', async () => {
+  atStripe.sub_1 = { id: 'sub_1', status: 'past_due', customer: 'cus_1' }
+  await db.query(`INSERT INTO subscriptions (user_id, status, stripe_customer_id, stripe_subscription_id) VALUES ($1, 'past_due', 'cus_1', 'sub_1')`, [ANN])
+  vi.spyOn(stripe.billingPortal.sessions, 'create').mockRejectedValue(new Error('portal is not configured'))
+
+  const response = await startCheckout()
+  expect(response.status).toBe(409)
+  expect((await response.json()).error).toContain('already have AI Coach Pro')
+  expect(create).not.toHaveBeenCalled()
 })
