@@ -267,6 +267,26 @@ export interface Database {
         }
         Relationships: []
       }
+      coach_messages: {
+        Row: {
+          id: string
+          user_id: string
+          role: 'user' | 'assistant' | 'system'
+          content: string
+          tone: string | null
+          created_at: string | null
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          role: 'user' | 'assistant' | 'system'
+          content: string
+          tone?: string | null
+          created_at?: string | null
+        }
+        Update: Partial<Database['public']['Tables']['coach_messages']['Insert']>
+        Relationships: []
+      }
       coaching_insights: {
         Row: {
           id: string

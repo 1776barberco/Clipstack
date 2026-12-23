@@ -121,6 +121,8 @@ Run the app and database tests with `npm test`. They apply every file in `supaba
                         └──────────────┘
 ```
 
+Send a bodyless POST to `/api/coach/generate`. The server builds the prompt from the signed-in account. The optional `X-Time-Zone` header sets the local Sunday and month for the recap. Free accounts get two insights per refresh and up to 20 refreshes per UTC day. The server records each Free attempt before counting. If simultaneous requests push the count above 20, all of them may be declined. Pro, trial and admin accounts get four insights per refresh with unlimited refreshes.
+
 ## Bucket System
 
 Default allocation (customizable):

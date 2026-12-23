@@ -23,3 +23,6 @@ export async function hasCoachAccess(supabase: Pick<SupabaseClient, 'from'>, use
     .maybeSingle()
   return ['active', 'trialing'].includes(subscription?.status)
 }
+
+export const isCoachAdmin = (user: { email?: string; email_confirmed_at?: string } | null) =>
+  !!user?.email_confirmed_at && !!user.email && ADMIN_EMAILS.includes(user.email.toLowerCase())
