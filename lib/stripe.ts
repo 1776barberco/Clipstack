@@ -12,25 +12,27 @@ async function getStripeMode(): Promise<'test' | 'live'> {
     return cachedMode
   }
 
-  try {
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL
-    const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-    if (url && key) {
-      const supabase = createClient(url, key)
-      const { data } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'stripe_mode')
-        .maybeSingle()
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (url && key) {
+    const supabase = createClient(url, key)
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', 'stripe_mode')
+      .maybeSingle()
 
-      if (data?.value === 'test' || data?.value === 'live') {
-        cachedMode = data.value as 'test' | 'live'
-        cacheTime = Date.now()
-        return cachedMode
-      }
+    if (error) {
+      // Guessing here could send a live customer to a test checkout, so use the last mode we know or stop.
+      if (cachedMode) return cachedMode
+      throw new Error(`Could not read the Stripe mode: ${error.message}`)
     }
-  } catch {
-    // Fall through to default
+
+    if (data?.value === 'test' || data?.value === 'live') {
+      cachedMode = data.value as 'test' | 'live'
+      cacheTime = Date.now()
+      return cachedMode
+    }
   }
 
   // Default: test if test keys exist, otherwise live

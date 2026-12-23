@@ -124,11 +124,13 @@ async function answerAlreadyBilled(stripe: Stripe, billed: Stripe.Subscription, 
 }
 
 export async function POST(request: NextRequest) {
+  let mode = 'UNKNOWN'
   try {
     const stripe = await getStripe()
     if (!stripe) {
       return NextResponse.json({ error: 'Stripe not configured' }, { status: 503 })
     }
+    mode = await isTestMode() ? 'TEST' : 'LIVE'
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
     const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
@@ -216,9 +218,8 @@ export async function POST(request: NextRequest) {
     if (!url) throw new Error('The checkout was closed by another one')
     return NextResponse.json({ url })
   } catch (error: unknown) {
-    const testMode = await isTestMode()
     const errMsg = error instanceof Error ? error.message : String(error)
-    console.error('[Checkout] ERROR — mode:', testMode ? 'TEST' : 'LIVE', '| priceIdEnv:', process.env.STRIPE_PRICE_ID || 'NOT SET', '| error:', errMsg)
+    console.error('[Checkout] ERROR — mode:', mode, '| priceIdEnv:', process.env.STRIPE_PRICE_ID || 'NOT SET', '| error:', errMsg)
     return NextResponse.json(
       { error: `Failed to create checkout session: ${errMsg}` },
       { status: 500 }
