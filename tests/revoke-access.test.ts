@@ -24,8 +24,8 @@ const { DELETE } = await import('@/app/api/admin/grant-access/route')
 const webhook = await import('@/app/api/stripe/webhook/route')
 
 const revoke = () => DELETE(new NextRequest('https://tipjars.test/api/admin/grant-access', { method: 'DELETE', body: JSON.stringify({ user_id: ANN }) }))
-const addSubscription = (id: string, status: string, userId = ANN) => {
-  atStripe[id] = { id, status, created: 1_780_000_000, customer: 'cus_ann', metadata: { user_id: userId } }
+const addSubscription = (id: string, status: string, userId = ANN, customer = 'cus_ann') => {
+  atStripe[id] = { id, status, created: 1_780_000_000, customer, metadata: { user_id: userId } }
 }
 const store = (id: string | null) =>
   db.query(`INSERT INTO subscriptions (user_id, status, stripe_subscription_id) VALUES ($1, 'active', $2)`, [ANN, id])
@@ -46,12 +46,18 @@ beforeEach(async () => {
   testMode = false
   atStripe = {}
   vi.spyOn(stripe.customers, 'list').mockResolvedValue({ data: [{ id: 'cus_ann' }] } as never)
-  vi.spyOn(stripe.subscriptions, 'list').mockImplementation((async () => ({ data: Object.values(atStripe) })) as never)
+  vi.spyOn(stripe.subscriptions, 'list').mockImplementation((async ({ customer }: { customer: string }) =>
+    ({ data: Object.values(atStripe).filter((sub) => sub.customer === customer).map((sub) => ({ ...sub })) })) as never)
+  vi.spyOn(stripe.subscriptions, 'search').mockImplementation((async ({ query }: { query: string }) =>
+    ({ data: Object.values(atStripe).filter((sub) => query === `metadata['user_id']:'${sub.metadata.user_id}'`).map((sub) => ({ ...sub })) })) as never)
   vi.spyOn(stripe.subscriptions, 'retrieve').mockImplementation((async (id: string) => {
     if (!atStripe[id]) throw new Stripe.errors.StripeInvalidRequestError({ code: 'resource_missing', message: `No such subscription: ${id}` } as never)
     return { ...atStripe[id] }
   }) as never)
-  vi.spyOn(stripe.subscriptions, 'cancel').mockImplementation((async (id: string) => { atStripe[id].status = 'canceled' }) as never)
+  vi.spyOn(stripe.subscriptions, 'cancel').mockImplementation((async (id: string) => {
+    if (atStripe[id].status === 'canceled') throw new Error(`No such subscription: ${id}`)
+    atStripe[id].status = 'canceled'
+  }) as never)
   db = await createDatabase()
 })
 
@@ -75,6 +81,18 @@ it('cancels every subscription of this user and leaves those of others', async (
   await deliver('sub_2')
   expect(await status()).toBe('canceled')
   expect(atStripe.sub_family.status).toBe('active')
+})
+
+it('cancels the subscriptions of both customers of a user who changed the email address', async () => {
+  addSubscription('sub_1', 'active')
+  addSubscription('sub_earlier', 'active', ANN, 'cus_earlier')
+  await store('sub_1')
+
+  expect((await revoke()).status).toBe(200)
+  expect(atStripe.sub_1.status).toBe('canceled')
+  expect(atStripe.sub_earlier.status).toBe('canceled')
+  await deliver('sub_earlier')
+  expect(await status()).toBe('canceled')
 })
 
 it('ends access that was granted without a subscription', async () => {

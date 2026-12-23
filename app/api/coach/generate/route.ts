@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { hasCoachAccess } from '@/lib/admin'
 import { createClient } from '@/lib/supabase/server'
 import { coachAIErrorMessage, coachGatewayConfigError, generateCoachText, isCoachGatewayConfigured } from '@/lib/coach-ai'
 
@@ -13,10 +12,6 @@ export async function POST(request: NextRequest) {
 
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    if (!await hasCoachAccess(supabase, user)) {
-      return NextResponse.json({ error: 'AI Coach Pro subscription required' }, { status: 403 })
     }
 
     const body = await request.json()

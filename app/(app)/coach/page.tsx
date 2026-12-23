@@ -16,13 +16,12 @@ export default function CoachPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { user } = useAuthContext()
-  const { subscription, isSubscribed, isTrialing, trialDaysLeft, loading } = useSubscription(user?.id)
+  const { isSubscribed, isTrialing, trialDaysLeft, loading } = useSubscription(user?.id)
   const [checkoutLoading, setCheckoutLoading] = useState(false)
   const [promoCode, setPromoCode] = useState('')
   const [tone, setTone] = useState('motivator')
   const [userName, setUserName] = useState<string | undefined>()
 
-  const hadTrial = Boolean(subscription?.trial_end)
   const isSuccess = searchParams.get('success') === 'true'
   const initialPrompt = searchParams.get('q') ?? undefined
 
@@ -166,7 +165,7 @@ export default function CoachPage() {
                       <span className="text-4xl font-bold">$9.99</span>
                       <span className="text-muted-foreground">/mo</span>
                     </div>
-                    <p className="text-sm text-muted-foreground mt-1">{hadTrial ? 'Pick up where you left off, or use your promo code' : '7-day free trial, or use your promo code'}</p>
+                    <p className="text-sm text-muted-foreground mt-1">7 days free for first-time subscribers</p>
                   </div>
 
                   <div className="space-y-2 text-sm">
@@ -220,11 +219,11 @@ export default function CoachPage() {
                     ) : (
                       <Sparkles className="h-4 w-4 mr-2" />
                     )}
-                    {promoCode.trim() ? 'Continue with Promo Code' : hadTrial ? 'Subscribe' : 'Start 7-Day Free Trial'}
+                    {promoCode.trim() ? 'Continue with Promo Code' : 'Continue to Checkout'}
                   </Button>
 
                   <p className="text-[10px] text-center text-muted-foreground">
-                    {hadTrial ? 'The first payment is due today.' : 'No charge for 7 days by default. Promo codes can override the trial.'} Cancel anytime. Auto-renews at $9.99/mo.
+                    Promo codes can override the trial. Cancel anytime. Auto-renews at $9.99/mo.
                   </p>
                 </CardContent>
               </Card>

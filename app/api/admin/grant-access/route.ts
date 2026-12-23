@@ -99,8 +99,12 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'This subscription is not in test mode. Switch Stripe to live mode first.' }, { status: 409 })
     }
 
+    // Finds the subscriptions under an earlier email address too. The search can be a minute behind, so the lists above win.
+    const tagged = await stripe.subscriptions.search({ query: `metadata['user_id']:'${user_id}'`, limit: 100 })
+    const all = new Map([...tagged.data, ...subscriptions].map((sub) => [sub.id, sub]))
+
     // Stripe goes first, because the webhook saves what Stripe holds.
-    for (const subscription of subscriptions.filter(isBilled)) await stripe.subscriptions.cancel(subscription.id)
+    for (const subscription of [...all.values()].filter(isBilled)) await stripe.subscriptions.cancel(subscription.id)
 
     const { error } = await adminSupabase
       .from('subscriptions')
