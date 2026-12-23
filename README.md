@@ -82,7 +82,7 @@ Run the app and database tests with `npm test`. They apply every file in `supaba
 
 ### 6. Set up Cron Jobs
 
-- `daily-tracking-reminder` is called every hour by the Vercel cron in `vercel.json`, through `/api/cron/daily-reminders`. The route sends the app's `SUPABASE_SERVICE_ROLE_KEY`, which can hold a secret key or the legacy `service_role` key. `proxy.ts` currently redirects that path to `/login`, so the cron does not reach the function.
+- `daily-tracking-reminder` is called every hour by the Vercel cron in `vercel.json`, through `/api/cron/daily-reminders`. The route sends the app's `SUPABASE_SERVICE_ROLE_KEY`, which can hold a secret key or the legacy `service_role` key. The app needs `CRON_SECRET` in its environment: Vercel sends it with the call, and the route refuses every call without it.
 - `booth-rent-reminder` has a commented `pg_cron` example in section 8 of `supabase/migrations/20260226000000_complete_setup.sql`. With a secret key, send it in an `apikey` header read from Vault instead of the `Authorization` header shown there.
 
 ## Database Schema

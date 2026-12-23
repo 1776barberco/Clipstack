@@ -13,6 +13,7 @@ class Query implements PromiseLike<Result> {
   private rows: Row[] = []
   private conflict: string | null = null
   private filters: { sql: (index: number) => string; value: unknown }[] = []
+  private maxRows: number | null = null
   private cardinality: 'many' | 'single' | 'maybeSingle' = 'many'
 
   constructor(private db: PGlite, private caller: Caller, private table: string) {}
@@ -24,7 +25,9 @@ class Query implements PromiseLike<Result> {
   delete() { this.action = 'delete'; return this }
   eq(column: string, value: unknown) { this.filters.push({ sql: (i) => `${quote(column)} = $${i}`, value }); return this }
   neq(column: string, value: unknown) { this.filters.push({ sql: (i) => `${quote(column)} <> $${i}`, value }); return this }
+  gte(column: string, value: unknown) { this.filters.push({ sql: (i) => `${quote(column)} >= $${i}`, value }); return this }
   in(column: string, values: unknown[]) { this.filters.push({ sql: (i) => `${quote(column)}::text = ANY($${i}::text[])`, value: values }); return this }
+  limit(count: number) { this.maxRows = count; return this }
   single<T = unknown>() { this.cardinality = 'single'; return this as unknown as PromiseLike<{ data: T | null; error: Result['error'] }> }
   maybeSingle<T = unknown>() { this.cardinality = 'maybeSingle'; return this as unknown as PromiseLike<{ data: T | null; error: Result['error'] }> }
 
@@ -43,7 +46,7 @@ class Query implements PromiseLike<Result> {
 
     let sql: string
     if (this.action === 'select') {
-      sql = `SELECT ${columns} FROM ${table}${where()}`
+      sql = `SELECT ${columns} FROM ${table}${where()}${this.maxRows === null ? '' : ` LIMIT ${this.maxRows}`}`
     } else if (this.action === 'delete') {
       sql = `DELETE FROM ${table}${where()}`
     } else if (this.action === 'update') {

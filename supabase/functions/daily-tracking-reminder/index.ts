@@ -298,16 +298,19 @@ serve(async (req) => {
     const notifications = []
     const pushResults: { userId: string; success: boolean; status: number }[] = []
     const staleSubscriptions: string[] = []
-    const today = now.toISOString().split('T')[0]
+    const utcToday = now.toISOString().split('T')[0]
 
     for (const pref of prefs || []) {
       // Parse the user's reminder time and convert to UTC to check if it's time
       const [hours] = (pref.reminder_time || '18:00').split(':').map(Number)
+      // Entries are saved with the user's own date, which is not the UTC date in the evening
+      let today: string
 
       try {
         const userNow = new Date(now.toLocaleString('en-US', { timeZone: pref.timezone || 'America/New_York' }))
         const userHour = userNow.getHours()
         if (userHour !== hours) continue
+        today = now.toLocaleDateString('en-CA', { timeZone: pref.timezone || 'America/New_York' })
       } catch {
         continue
       }
@@ -318,7 +321,7 @@ serve(async (req) => {
         .select('id, type')
         .eq('user_id', pref.user_id)
         .in('type', ['daily_tracking_reminder', 'streak_warning_reminder'])
-        .gte('created_at', `${today}T00:00:00Z`)
+        .gte('created_at', `${utcToday}T00:00:00Z`)
         .limit(20)
 
       const alreadySentDaily = !!existing?.some((n) => n.type === 'daily_tracking_reminder')
@@ -343,7 +346,7 @@ serve(async (req) => {
       const hasExpensesToday = !!(todayExpenses && todayExpenses.length > 0)
       const hasActivity = hasIncomeToday || hasExpensesToday
 
-      const yesterday = new Date(now)
+      const yesterday = new Date(today)
       yesterday.setUTCDate(yesterday.getUTCDate() - 1)
       const yesterdayStr = yesterday.toISOString().split('T')[0]
 
