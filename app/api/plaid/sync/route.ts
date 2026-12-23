@@ -39,8 +39,6 @@ async function refreshAccountBalances(supabase: SupabaseClient, userId: string, 
   return accounts.length
 }
 
-type AssignedReview = { id: string; expense_id: string | null; income_entry_id: string | null }
-
 async function deleteEntry(supabase: SupabaseClient, userId: string, table: 'expenses' | 'income_entries', id: string) {
   const { error } = table === 'expenses'
     ? await supabase.rpc('delete_expense_entry' as never, { p_expense_id: id, p_user_id: userId } as never)
@@ -52,29 +50,25 @@ async function deleteEntry(supabase: SupabaseClient, userId: string, table: 'exp
   if (entryError || entry) throw error
 }
 
-// The row can have a copy while a review moves from a pending to a posted transaction, so every row
-// with the same entry goes back to review.
-async function undoAssignment(supabase: SupabaseClient, userId: string, review: AssignedReview) {
-  const ids = [review.id]
+// Everything goes by the id of the old entry. The user can assign the transaction again while a slower
+// sync is still here, and that new assignment has to stay. The entry is deleted last, because that also
+// clears its id from the rows: after a failure, the next sync still finds it.
+async function undoAssignment(supabase: SupabaseClient, userId: string, review: { expense_id: string | null; income_entry_id: string | null }) {
   for (const [column, table] of [['expense_id', 'expenses'], ['income_entry_id', 'income_entries']] as const) {
     const entryId = review[column]
     if (!entryId) continue
 
-    const { data: linked, error: linkedError } = await supabase.from('plaid_transactions').select('id').eq(column, entryId)
-    if (linkedError) throw linkedError
-    ids.push(...linked.map((row) => row.id))
+    const { error: reviewError } = await supabase
+      .from('plaid_transactions')
+      .update({ review_status: 'needs_review', matched_bucket_id: null, assignment_note: null, assigned_at: null })
+      .eq(column, entryId)
+    if (reviewError) throw reviewError
+
+    const { error: allocationsError } = await supabase.from('plaid_transaction_allocations').delete().eq(column, entryId)
+    if (allocationsError) throw allocationsError
 
     await deleteEntry(supabase, userId, table, entryId)
   }
-
-  const { error: allocationsError } = await supabase.from('plaid_transaction_allocations').delete().in('plaid_transaction_id', ids)
-  if (allocationsError) throw allocationsError
-
-  const { error: reviewError } = await supabase
-    .from('plaid_transactions')
-    .update({ review_status: 'needs_review', expense_id: null, income_entry_id: null, matched_bucket_id: null, assignment_note: null, assigned_at: null })
-    .in('id', ids)
-  if (reviewError) throw reviewError
 }
 
 // The amount can change after a transaction was assigned, for example when a tip is added to a card
@@ -85,15 +79,15 @@ async function reopenChangedAmounts(supabase: SupabaseClient, userId: string, tr
 
   const plaidIds = Array.from(amounts.keys())
   for (let start = 0; start < plaidIds.length; start += 200) {
-    const { data: assigned, error } = await supabase
+    const { data: reviews, error } = await supabase
       .from('plaid_transactions')
-      .select('id, plaid_transaction_id, amount, expense_id, income_entry_id')
+      .select('plaid_transaction_id, amount, review_status, expense_id, income_entry_id')
       .in('plaid_transaction_id', plaidIds.slice(start, start + 200))
-      .eq('review_status', 'assigned')
 
     if (error) throw error
-    for (const review of assigned) {
-      if (Number(review.amount) !== amounts.get(review.plaid_transaction_id)) await undoAssignment(supabase, userId, review)
+    for (const review of reviews) {
+      const changed = Number(review.amount) !== amounts.get(review.plaid_transaction_id)
+      if (changed || review.review_status === 'needs_review') await undoAssignment(supabase, userId, review)
     }
   }
 }
