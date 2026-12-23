@@ -39,11 +39,13 @@ async function getOrCreatePrice(): Promise<string> {
 }
 
 export async function POST(request: NextRequest) {
+  let mode = 'UNKNOWN'
   try {
     const stripe = await getStripe()
     if (!stripe) {
       return NextResponse.json({ error: 'Stripe not configured' }, { status: 503 })
     }
+    mode = await isTestMode() ? 'TEST' : 'LIVE'
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
     const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
@@ -108,7 +110,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ url: session.url })
   } catch (error: unknown) {
-    const mode = await isTestMode().then((testMode) => (testMode ? 'TEST' : 'LIVE'), () => 'UNKNOWN')
     const errMsg = error instanceof Error ? error.message : String(error)
     console.error('[Checkout] ERROR — mode:', mode, '| priceIdEnv:', process.env.STRIPE_PRICE_ID || 'NOT SET', '| error:', errMsg)
     return NextResponse.json(

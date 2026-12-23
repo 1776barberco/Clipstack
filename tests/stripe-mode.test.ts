@@ -1,9 +1,11 @@
+import { NextRequest } from 'next/server'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 let settings: { data: { value: string } | null; error: { message: string } | null }
+let reads = 0
 
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => settings }) }) }) }),
+  createClient: () => ({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => { reads += 1; return settings } }) }) }) }),
 }))
 
 const outage = { data: null, error: { message: 'connection refused' } }
@@ -14,6 +16,7 @@ async function loadStripe() {
 }
 
 beforeEach(() => {
+  reads = 0
   vi.useRealTimers()
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://supabase.test')
   vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-service-key')
@@ -46,4 +49,14 @@ it('keeps the last known mode during an outage', async () => {
 it('still defaults to test mode when no mode was ever saved', async () => {
   settings = { data: null, error: null }
   expect(await (await loadStripe()).isTestMode()).toBe(true)
+})
+
+it('answers a checkout during an outage without reading the setting twice', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  settings = outage
+  vi.resetModules()
+  const { POST } = await import('@/app/api/stripe/checkout/route')
+
+  expect((await POST(new NextRequest('https://tipjars.test/api/stripe/checkout', { method: 'POST' }))).status).toBe(500)
+  expect(reads).toBe(1)
 })
