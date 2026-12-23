@@ -39,17 +39,22 @@ async function refreshAccountBalances(supabase: SupabaseClient, userId: string, 
   return accounts.length
 }
 
+async function deleteEntry(supabase: SupabaseClient, userId: string, table: 'expenses' | 'income_entries', id: string) {
+  const { error } = table === 'expenses'
+    ? await supabase.rpc('delete_expense_entry' as never, { p_expense_id: id, p_user_id: userId } as never)
+    : await supabase.rpc('delete_income_entry' as never, { p_income_entry_id: id, p_user_id: userId } as never)
+  if (!error) return
+
+  // Another sync that runs at the same time can have deleted it first
+  const { data: entry, error: entryError } = await supabase.from(table).select('id').eq('id', id).maybeSingle()
+  if (entryError || entry) throw error
+}
+
 // The amount can change when a transaction posts, for example when a tip is added to a card payment.
 // The old amount is taken back out of the jars, and the user reviews the final one.
 async function undoAssignment(supabase: SupabaseClient, userId: string, review: { expense_id: string | null; income_entry_id: string | null }) {
-  if (review.expense_id) {
-    const { error } = await supabase.rpc('delete_expense_entry' as never, { p_expense_id: review.expense_id, p_user_id: userId } as never)
-    if (error) throw error
-  }
-  if (review.income_entry_id) {
-    const { error } = await supabase.rpc('delete_income_entry' as never, { p_income_entry_id: review.income_entry_id, p_user_id: userId } as never)
-    if (error) throw error
-  }
+  if (review.expense_id) await deleteEntry(supabase, userId, 'expenses', review.expense_id)
+  if (review.income_entry_id) await deleteEntry(supabase, userId, 'income_entries', review.income_entry_id)
 }
 
 // When a pending transaction posts, Plaid removes it and sends a new one with a new id. The review

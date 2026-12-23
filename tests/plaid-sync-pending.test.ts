@@ -84,3 +84,21 @@ it('asks again when assigned income posts with another amount, and takes the old
   expect((await db.query('SELECT id FROM income_entries')).rows).toEqual([])
   expect(await jarBalances(db, ANN)).toEqual({ Rent: 0 })
 })
+
+it.each(['expense', 'income'])('takes an assigned %s back once when two syncs overlap', async (type) => {
+  const jar = await addJar(db, ANN, 'Supplies', 100)
+  const amount = type === 'income' ? -40 : 25
+  await db.query('UPDATE plaid_transactions SET amount = $1, transaction_type = $2', [amount, type])
+  const { rows: [pending] } = await db.query<{ id: string }>('SELECT id FROM plaid_transactions')
+  if (type === 'income') await db.query('SELECT assign_plaid_income_to_buckets($1, $2, $3)', [ANN, pending.id, JSON.stringify({ [jar]: 40 })])
+  else await db.query('SELECT assign_plaid_expense_to_bucket($1, $2, $3)', [ANN, pending.id, jar])
+
+  const posted = page([transaction('posted-1', { amount: amount + 5, pending_transaction_id: 'pending-1' })], ['pending-1'])
+  plaid.transactionsSync.mockResolvedValueOnce(posted).mockResolvedValueOnce(posted)
+  const responses = await Promise.all([sync(), sync()])
+
+  expect(responses.map((response) => response.status)).toEqual([200, 200])
+  expect((await db.query('SELECT status FROM plaid_items')).rows).toEqual([{ status: 'active' }])
+  expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
+})
