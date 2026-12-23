@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
+import { isAdmin } from '@/lib/admin'
 
 export async function proxy(request: NextRequest) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -64,41 +65,8 @@ export async function proxy(request: NextRequest) {
   })
 
   // Gate /admin routes behind admin email allowlist
-  const ADMIN_EMAILS = ['apeltekci@gmail.com', 'vhugo9021@icloud.com']
-  if (user && request.nextUrl.pathname.startsWith('/admin')) {
-    if (!user.email || !ADMIN_EMAILS.includes(user.email.toLowerCase())) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
-  }
-
-  // Gate /coach and /api/coach/chat behind active subscription (server-side enforcement)
-  // Admins bypass this gate automatically
-  const coachProtectedPaths = ['/coach', '/api/coach/chat']
-  const isCoachPath = coachProtectedPaths.some((p) => request.nextUrl.pathname.startsWith(p))
-
-  if (user && isCoachPath) {
-    // Admins always have access
-    const isAdmin = user.email && ADMIN_EMAILS.includes(user.email.toLowerCase())
-
-    if (!isAdmin) {
-      const { data: subscription } = await supabase
-        .from('subscriptions')
-        .select('status')
-        .eq('user_id', user.id)
-        .maybeSingle()
-
-      const activeStatuses = ['active', 'trialing']
-      const hasAccess = subscription && activeStatuses.includes(subscription.status)
-
-      if (!hasAccess) {
-        if (request.nextUrl.pathname.startsWith('/api/')) {
-          return NextResponse.json(
-            { error: 'AI Coach Pro subscription required', code: 'SUBSCRIPTION_REQUIRED' },
-            { status: 403 }
-          )
-        }
-      }
-    }
+  if (user && request.nextUrl.pathname.startsWith('/admin') && !isAdmin(user)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   // If not authenticated and not on a public path, redirect to login

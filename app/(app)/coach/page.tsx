@@ -84,7 +84,7 @@ export default function CoachPage() {
           <div className="border-b bg-green-500/10 p-3 text-center">
             <div className="flex items-center justify-center gap-2">
               <CheckCircle className="h-4 w-4 text-green-500" />
-              <span className="text-sm font-medium">Welcome to AI Coach Pro! Your 7-day trial has started 🎉</span>
+              <span className="text-sm font-medium">Welcome to AI Coach Pro! 🎉</span>
             </div>
           </div>
         )}
@@ -165,7 +165,7 @@ export default function CoachPage() {
                       <span className="text-4xl font-bold">$9.99</span>
                       <span className="text-muted-foreground">/mo</span>
                     </div>
-                    <p className="text-sm text-muted-foreground mt-1">7-day free trial, or use your promo code</p>
+                    <p className="text-sm text-muted-foreground mt-1">7 days free for first-time subscribers</p>
                   </div>
 
                   <div className="space-y-2 text-sm">
@@ -219,11 +219,11 @@ export default function CoachPage() {
                     ) : (
                       <Sparkles className="h-4 w-4 mr-2" />
                     )}
-                    {promoCode.trim() ? 'Continue with Promo Code' : 'Start 7-Day Free Trial'}
+                    {promoCode.trim() ? 'Continue with Promo Code' : 'Continue to Checkout'}
                   </Button>
 
                   <p className="text-[10px] text-center text-muted-foreground">
-                    No charge for 7 days by default. Promo codes can override the trial. Cancel anytime. Auto-renews at $9.99/mo.
+                    Promo codes can override the trial. Cancel anytime. Auto-renews at $9.99/mo.
                   </p>
                 </CardContent>
               </Card>

@@ -152,7 +152,8 @@ export default function AdminPage() {
       toast.success('Access revoked')
       fetchData()
     } else {
-      toast.error('Failed to revoke access')
+      const data = await res.json().catch(() => ({}))
+      toast.error(data.error || 'Failed to revoke access')
     }
   }
 

@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import Stripe from 'stripe'
-import { isAdminEmail } from '@/lib/admin'
+import { isAdmin } from '@/lib/admin'
 import { getStripe } from '@/lib/stripe'
 
 export const dynamic = 'force-dynamic'
@@ -19,7 +19,7 @@ async function requireAdmin(request: NextRequest) {
   })
 
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user || !isAdminEmail(user.email)) {
+  if (!user || !isAdmin(user)) {
     return null
   }
 

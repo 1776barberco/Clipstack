@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
-import { isAdminEmail } from '@/lib/admin'
+import { hasCoachAccess } from '@/lib/admin'
 import { coachAIErrorMessage, coachGatewayConfigError, isCoachGatewayConfigured, streamCoachText } from '@/lib/coach-ai'
 import type { ModelMessage } from 'ai'
 
@@ -83,19 +83,8 @@ export async function POST(request: NextRequest) {
       return new Response(JSON.stringify({ error: 'Not authenticated' }), { status: 401 })
     }
 
-    // Check access: admin or active subscription
-    const isAdmin = user.email && isAdminEmail(user.email)
-    if (!isAdmin) {
-      const { data: subscription } = await supabase
-        .from('subscriptions')
-        .select('status')
-        .eq('user_id', user.id)
-        .maybeSingle()
-
-      const activeStatuses = ['active', 'trialing']
-      if (!subscription || !activeStatuses.includes(subscription.status)) {
-        return new Response(JSON.stringify({ error: 'Subscription required' }), { status: 403 })
-      }
+    if (!await hasCoachAccess(supabase, user)) {
+      return new Response(JSON.stringify({ error: 'Subscription required' }), { status: 403 })
     }
 
     const { messages, tone = 'motivator' } = await request.json()

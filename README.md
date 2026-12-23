@@ -51,6 +51,7 @@ Fill in your Supabase credentials:
 ```
 NEXT_PUBLIC_SUPABASE_URL=your-supabase-url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-key
+SUPABASE_SERVICE_ROLE_KEY=your-supabase-secret-key
 ```
 
 ### 4. Run Locally

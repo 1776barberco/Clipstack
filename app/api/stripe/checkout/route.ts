@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import type Stripe from 'stripe'
 import { getStripe, isTestMode } from '@/lib/stripe'
+import { findSubscriptions, isBilled } from '@/lib/subscriptions'
 
 export const dynamic = 'force-dynamic'
 
@@ -38,30 +39,6 @@ async function getOrCreatePrice(): Promise<string> {
   })
 
   return price.id
-}
-
-// A subscription in one of these states is still being billed, or will be once the card works again.
-const BILLED_STATUSES = ['active', 'trialing', 'past_due', 'unpaid']
-
-// Stripe is asked, not the database: the database only knows about a new subscription after its
-// webhook has arrived, and it can still hold one that was bought in test mode.
-async function findBilledSubscription(stripe: Stripe, userId: string, email?: string, storedId?: string | null) {
-  if (storedId) {
-    const stored = await stripe.subscriptions.retrieve(storedId).catch((error: Stripe.errors.StripeError) => {
-      if (error.code === 'resource_missing') return null
-      throw error
-    })
-    if (stored && BILLED_STATUSES.includes(stored.status)) return stored
-  }
-  if (!email) return null
-
-  const customers = await stripe.customers.list({ email, limit: 100 })
-  for (const customer of customers.data) {
-    const subscriptions = await stripe.subscriptions.list({ customer: customer.id, status: 'all', limit: 100 })
-    const billed = subscriptions.data.find((sub) => sub.metadata?.user_id === userId && BILLED_STATUSES.includes(sub.status))
-    if (billed) return billed
-  }
-  return null
 }
 
 async function openBillingPage(stripe: Stripe, subscription: Stripe.Subscription, returnUrl: string) {
@@ -156,7 +133,8 @@ export async function POST(request: NextRequest) {
     if (existingError) throw new Error(existingError.message)
 
     const origin = request.nextUrl.origin
-    const billed = await findBilledSubscription(stripe, user.id, user.email, existing?.stripe_subscription_id)
+    const subscriptions = await findSubscriptions(stripe, user.id, user.email, existing?.stripe_subscription_id)
+    const billed = subscriptions.find(isBilled)
     if (billed) return await answerAlreadyBilled(stripe, billed, origin)
 
     const body = await request.json().catch(() => ({})) as { promoCode?: string }
@@ -182,6 +160,7 @@ export async function POST(request: NextRequest) {
       promotionCodeId = promo.id
     }
 
+    const hadTrial = subscriptions.some((sub) => sub.trial_start)
     const priceId = await getOrCreatePrice()
     const customer = await findCustomer(stripe, user.id, user.email) ?? await createCustomer(stripe, user.id, user.email)
 
@@ -192,7 +171,7 @@ export async function POST(request: NextRequest) {
       payment_method_types: ['card'],
       line_items: [{ price: priceId, quantity: 1 }],
       subscription_data: {
-        ...(promotionCodeId ? {} : { trial_period_days: 7 }),
+        ...(promotionCodeId || hadTrial ? {} : { trial_period_days: 7 }),
         metadata: { user_id: user.id },
       },
       metadata: {
@@ -209,7 +188,7 @@ export async function POST(request: NextRequest) {
     const url = await keepNewestCheckout(stripe, customer)
 
     // An earlier checkout can have been paid since the first check
-    const billedMeanwhile = await findBilledSubscription(stripe, user.id, user.email)
+    const billedMeanwhile = (await findSubscriptions(stripe, user.id, user.email)).find(isBilled)
     if (billedMeanwhile) {
       await closeCheckout(stripe, session.id)
       return await answerAlreadyBilled(stripe, billedMeanwhile, origin)
