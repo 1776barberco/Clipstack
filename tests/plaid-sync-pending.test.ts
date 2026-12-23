@@ -9,11 +9,25 @@ const plaid = vi.hoisted(() => ({ transactionsSync: vi.fn(), accountsBalanceGet:
 
 vi.mock('@/lib/plaid', () => ({ assertPlaidConfigured: () => undefined, plaidClient: plaid }))
 let beforeDelete: (() => Promise<void>) | undefined
+let beforeTransfer: (() => Promise<void>) | undefined
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => {
     const client = fakeSupabase(db, { role: 'authenticated', userId: ANN })
     return {
       ...client,
+      from: (table: string) => {
+        const run = beforeTransfer
+        if (table !== 'plaid_transaction_allocations' || !run) return client.from(table)
+        beforeTransfer = undefined
+        return {
+          update: (values: Record<string, unknown>) => ({
+            eq: async (column: string, value: unknown) => {
+              await run()
+              return client.from(table).update(values).eq(column, value)
+            },
+          }),
+        }
+      },
       rpc: async (name: string, args: Record<string, unknown>) => {
         const run = beforeDelete
         beforeDelete = undefined
@@ -172,4 +186,35 @@ it.each(['expense', 'income'])('keeps a new %s that the user assigns while a slo
   expect(entries.map((entry) => entry.amount)).toEqual([30])
   expect((await db.query(`SELECT review_status, coalesce(expense_id, income_entry_id) AS entry FROM plaid_transactions`)).rows).toEqual([{ review_status: 'assigned', entry: entries[0].id }])
   expect((await db.query('SELECT amount FROM plaid_transaction_allocations')).rows).toEqual([{ amount: 30 }])
+})
+
+it('uses the new amount when the user assigns the transaction again right after it is reopened', async () => {
+  const jar = await addJar(db, ANN, 'Supplies', 100)
+  const { rows: [pending] } = await db.query<{ id: string }>('SELECT id FROM plaid_transactions')
+  const assign = () => db.query('SELECT assign_plaid_expense_to_bucket($1, $2, $3)', [ANN, pending.id, jar])
+  await assign()
+
+  plaid.transactionsSync.mockResolvedValueOnce({ data: { ...page([]).data, modified: [transaction('pending-1', { amount: 30, pending: true })] } })
+  beforeDelete = async () => { await assign() }
+  expect((await sync()).status).toBe(200)
+
+  expect((await db.query('SELECT amount FROM expenses')).rows).toEqual([{ amount: 30 }])
+  expect(await stored()).toMatchObject([{ review_status: 'assigned' }])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: -30 })
+})
+
+it('leaves the posted transaction for review when another sync takes the entry back during the move', async () => {
+  const jar = await addJar(db, ANN, 'Supplies', 100)
+  const { rows: [pending] } = await db.query<{ id: string }>('SELECT id FROM plaid_transactions')
+  await db.query('SELECT assign_plaid_expense_to_bucket($1, $2, $3)', [ANN, pending.id, jar])
+
+  const posted = (amount: number) => page([transaction('posted-1', { amount, pending_transaction_id: 'pending-1' })], ['pending-1'])
+  plaid.transactionsSync.mockResolvedValueOnce(posted(25)).mockResolvedValueOnce(posted(30))
+  beforeTransfer = async () => { await sync() }
+  expect((await sync()).status).toBe(200)
+
+  expect((await db.query('SELECT status FROM plaid_items')).rows).toEqual([{ status: 'active' }])
+  expect(await stored()).toEqual([{ plaid_transaction_id: 'posted-1', review_status: 'needs_review', expense_id: null }])
+  expect((await db.query('SELECT id FROM plaid_transaction_allocations')).rows).toEqual([])
+  expect(await jarBalances(db, ANN)).toEqual({ Supplies: 0 })
 })

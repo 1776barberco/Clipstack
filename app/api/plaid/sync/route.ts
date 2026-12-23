@@ -39,6 +39,8 @@ async function refreshAccountBalances(supabase: SupabaseClient, userId: string, 
   return accounts.length
 }
 
+const FOREIGN_KEY_VIOLATION = '23503'
+
 async function deleteEntry(supabase: SupabaseClient, userId: string, table: 'expenses' | 'income_entries', id: string) {
   const { error } = table === 'expenses'
     ? await supabase.rpc('delete_expense_entry' as never, { p_expense_id: id, p_user_id: userId } as never)
@@ -52,15 +54,16 @@ async function deleteEntry(supabase: SupabaseClient, userId: string, table: 'exp
 
 // Everything goes by the id of the old entry. The user can assign the transaction again while a slower
 // sync is still here, and that new assignment has to stay. The entry is deleted last, because that also
-// clears its id from the rows: after a failure, the next sync still finds it.
-async function undoAssignment(supabase: SupabaseClient, userId: string, review: { expense_id: string | null; income_entry_id: string | null }) {
+// clears its id from the rows: after a failure, the next sync still finds it. The new amount is saved
+// together with the status, so that an assignment made from here on uses it.
+async function undoAssignment(supabase: SupabaseClient, userId: string, review: { expense_id: string | null; income_entry_id: string | null }, amount: number) {
   for (const [column, table] of [['expense_id', 'expenses'], ['income_entry_id', 'income_entries']] as const) {
     const entryId = review[column]
     if (!entryId) continue
 
     const { error: reviewError } = await supabase
       .from('plaid_transactions')
-      .update({ review_status: 'needs_review', matched_bucket_id: null, assignment_note: null, assigned_at: null })
+      .update({ amount, review_status: 'needs_review', matched_bucket_id: null, assignment_note: null, assigned_at: null })
       .eq(column, entryId)
     if (reviewError) throw reviewError
 
@@ -86,8 +89,8 @@ async function reopenChangedAmounts(supabase: SupabaseClient, userId: string, tr
 
     if (error) throw error
     for (const review of reviews) {
-      const changed = Number(review.amount) !== amounts.get(review.plaid_transaction_id)
-      if (changed || review.review_status === 'needs_review') await undoAssignment(supabase, userId, review)
+      const amount = amounts.get(review.plaid_transaction_id)!
+      if (Number(review.amount) !== amount || review.review_status === 'needs_review') await undoAssignment(supabase, userId, review, amount)
     }
   }
 }
@@ -129,7 +132,13 @@ async function carryOverReviews(supabase: SupabaseClient, transactions: Transact
       .eq('id', posted.id)
       .eq('review_status', 'needs_review')
 
-    if (reviewError) throw reviewError
+    if (reviewError?.code === FOREIGN_KEY_VIOLATION) {
+      // Another sync has just taken the entry back, so there is nothing left to move
+      const { error: leftoverError } = await supabase.from('plaid_transaction_allocations').delete().eq('plaid_transaction_id', posted.id)
+      if (leftoverError) throw leftoverError
+    } else if (reviewError) {
+      throw reviewError
+    }
   }
 }
 
