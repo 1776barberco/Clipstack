@@ -108,9 +108,9 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ url: session.url })
   } catch (error: unknown) {
-    const testMode = await isTestMode()
+    const mode = await isTestMode().then((testMode) => (testMode ? 'TEST' : 'LIVE'), () => 'UNKNOWN')
     const errMsg = error instanceof Error ? error.message : String(error)
-    console.error('[Checkout] ERROR — mode:', testMode ? 'TEST' : 'LIVE', '| priceIdEnv:', process.env.STRIPE_PRICE_ID || 'NOT SET', '| error:', errMsg)
+    console.error('[Checkout] ERROR — mode:', mode, '| priceIdEnv:', process.env.STRIPE_PRICE_ID || 'NOT SET', '| error:', errMsg)
     return NextResponse.json(
       { error: `Failed to create checkout session: ${errMsg}` },
       { status: 500 }
