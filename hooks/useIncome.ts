@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { supabase, DEMO_MODE, DEMO_USER } from '@/lib/supabase/client'
 import { toast } from 'sonner'
-import { startOfWeek, endOfWeek, format, subWeeks } from 'date-fns'
+import { startOfWeek, format, subWeeks } from 'date-fns'
+import { weeklyTotals } from '@/lib/weekly-totals'
 
 type IncomeEntry = {
   id: string
@@ -63,30 +64,7 @@ export function useIncome(userId: string | undefined) {
 
   // Calculate weekly income helper function
   const calculateWeeklyIncome = (incomeData: IncomeEntry[]) => {
-    const weeklyMap = new Map<string, number>()
-
-    incomeData.forEach((entry) => {
-      const date = new Date(entry.entry_date)
-      const weekStart = startOfWeek(date, { weekStartsOn: 1 })
-      const weekKey = format(weekStart, 'yyyy-MM-dd')
-
-      weeklyMap.set(weekKey, (weeklyMap.get(weekKey) || 0) + Number(entry.amount))
-    })
-
-    const weekly: WeeklyIncome[] = []
-    for (let i = 0; i < 8; i++) {
-      const weekStart = subWeeks(startOfWeek(new Date(), { weekStartsOn: 1 }), i)
-      const weekEnd = endOfWeek(weekStart, { weekStartsOn: 1 })
-      const weekKey = format(weekStart, 'yyyy-MM-dd')
-
-      weekly.push({
-        weekStart: weekKey,
-        weekEnd: format(weekEnd, 'yyyy-MM-dd'),
-        total: weeklyMap.get(weekKey) || 0,
-      })
-    }
-
-    setWeeklyIncome(weekly.reverse())
+    setWeeklyIncome(weeklyTotals(incomeData))
   }
 
   useEffect(() => {
