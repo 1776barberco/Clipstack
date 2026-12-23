@@ -5,48 +5,17 @@ import { useIncome } from '@/hooks/useIncome'
 import { Card, CardContent } from '@/components/ui/card'
 import { TrendingUp, TrendingDown, Minus } from 'lucide-react'
 import { formatCurrency } from '@/lib/utils'
-import { useMemo } from 'react'
 import { StreakBadge } from '@/components/StreakBadge'
 
 export function WeeklySummaryCard() {
   const { user } = useAuthContext()
-  const { entries: incomes, loading } = useIncome(user?.id)
-
-  const { thisWeek, fourWeekAvg, trend } = useMemo(() => {
-    if (!incomes || incomes.length === 0) return { thisWeek: 0, fourWeekAvg: 0, trend: 0 }
-
-    const now = new Date()
-    const weekStart = new Date(now)
-    weekStart.setDate(weekStart.getDate() - weekStart.getDay())
-    weekStart.setHours(0, 0, 0, 0)
-
-    // Parse date-only strings as local time (not UTC)
-    const parseLocal = (dateStr: string) => {
-      const [y, m, d] = dateStr.split('-').map(Number)
-      return new Date(y, m - 1, d)
-    }
-
-    const thisWeekTotal = incomes
-      .filter((i: { entry_date: string }) => parseLocal(i.entry_date) >= weekStart)
-      .reduce((sum: number, i: { amount: number }) => sum + Number(i.amount), 0)
-
-    // Group by week for 4-week avg
-    const fourWeeksAgo = new Date(now)
-    fourWeeksAgo.setDate(fourWeeksAgo.getDate() - 28)
-    const recentIncomes = incomes.filter((i: { entry_date: string }) => parseLocal(i.entry_date) >= fourWeeksAgo)
-    const weekTotals: Record<string, number> = {}
-    for (const i of recentIncomes) {
-      const d = parseLocal(i.entry_date)
-      const ws = new Date(d); ws.setDate(ws.getDate() - ws.getDay())
-      const key = ws.toISOString().split('T')[0]
-      weekTotals[key] = (weekTotals[key] || 0) + Number(i.amount)
-    }
-    const weeks = Object.values(weekTotals)
-    const avg = weeks.length > 0 ? weeks.reduce((s, w) => s + w, 0) / weeks.length : 0
-    const trendPct = avg > 0 ? ((thisWeekTotal - avg) / avg) * 100 : 0
-
-    return { thisWeek: thisWeekTotal, fourWeekAvg: avg, trend: trendPct }
-  }, [incomes])
+  const { weeklyIncome, loading } = useIncome(user?.id)
+  const thisWeek = weeklyIncome.at(-1)?.total ?? 0
+  const earningWeeks = weeklyIncome.slice(-4).filter(week => week.total > 0)
+  const fourWeekAvg = earningWeeks.length
+    ? earningWeeks.reduce((sum, week) => sum + week.total, 0) / earningWeeks.length
+    : 0
+  const trend = fourWeekAvg > 0 ? ((thisWeek - fourWeekAvg) / fourWeekAvg) * 100 : 0
 
   if (loading) {
     return <div className="h-28 animate-pulse rounded-2xl bg-white/5" />
