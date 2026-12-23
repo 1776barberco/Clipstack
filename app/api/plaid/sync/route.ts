@@ -157,7 +157,7 @@ export async function POST(request: NextRequest) {
       .from('plaid_items')
       .select('id, access_token, transactions_cursor')
       .eq('user_id', user.id)
-      .eq('status', 'active')
+      .in('status', ['active', 'error'])
 
     if (body.item_id) query = query.eq('id', body.item_id)
 
@@ -165,6 +165,7 @@ export async function POST(request: NextRequest) {
     if (itemsError) throw itemsError
 
     const results = []
+    let firstError: unknown = null
     for (const item of items ?? []) {
       try {
         results.push({ item_id: item.id, ...(await syncItem(supabase, user.id, item)) })
@@ -173,9 +174,11 @@ export async function POST(request: NextRequest) {
           .from('plaid_items')
           .update({ status: 'error', error_message: syncError instanceof Error ? syncError.message : 'Plaid sync failed' })
           .eq('id', item.id)
-        throw syncError
+        firstError ??= syncError
       }
     }
+
+    if (firstError) throw firstError
 
     return NextResponse.json({ success: true, results })
   } catch (error) {
