@@ -54,6 +54,8 @@ export function QuickIncomeEntry() {
       name: b.name,
       color: b.color,
       percentage: b.percentage,
+      priority: b.priority,
+      created_at: b.created_at,
     }))
 
   const handleNext = (e: React.FormEvent) => {

@@ -6,6 +6,7 @@ import { useAuthContext } from '@/providers/AuthProvider'
 import { useIncome } from '@/hooks/useIncome'
 import { useExpenses } from '@/hooks/useExpenses'
 import { useBuckets } from '@/hooks/useBuckets'
+import { splitByPercentage } from '@/lib/jar-split'
 import { useBankAccounts } from '@/hooks/useBankAccounts'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -374,14 +375,14 @@ export function QuickAddFAB() {
                 {percentageJars.length > 0 && (() => {
                   const totalFixed = Object.values(fixedAllocations).reduce((sum, v) => sum + (parseFloat(v) || 0), 0)
                   const remainder = Math.max(0, parseFloat(amount) - totalFixed)
-                  const totalPct = percentageJars.reduce((sum, b) => sum + b.percentage, 0)
+                  const split = splitByPercentage(remainder, percentageJars)
                   return (
                     <div className="space-y-2">
                       <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
                         Percentage Jars — <span className="text-foreground">${remainder.toFixed(2)}</span> remaining
                       </p>
                       {percentageJars.map((b) => {
-                        const share = totalPct > 0 ? (remainder * b.percentage / totalPct) : 0
+                        const share = split.get(b.id) ?? 0
                         return (
                           <div key={b.id} className="flex items-center gap-3 text-sm text-muted-foreground">
                             <div className="h-3 w-3 rounded-full shrink-0" style={{ backgroundColor: b.color }} />

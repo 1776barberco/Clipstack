@@ -71,7 +71,7 @@ BEGIN
         WHERE user_id = p_user_id
           AND (target_amount IS NULL OR target_amount = 0)
           AND percentage > 0
-        ORDER BY priority DESC, created_at ASC
+        ORDER BY priority DESC, created_at ASC, id
       LOOP
         -- Round the running total, not each share, so the shares always add up to v_remaining.
         v_pct_seen := v_pct_seen + v_bucket.percentage;
