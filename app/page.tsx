@@ -4,11 +4,11 @@ import Image from 'next/image'
 import {
   ArrowRight,
   Banknote,
+  ChartColumn,
   MessageSquareText,
   ShieldCheck,
   Split,
   Target,
-  WifiOff,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Footer } from '@/components/Footer'
@@ -63,9 +63,9 @@ const CAPABILITIES = [
     desc: 'Connect accounts for visibility without write access. Review activity, keep control.',
   },
   {
-    icon: WifiOff,
-    title: 'Offline between clients',
-    desc: 'Log income on the floor without Wi-Fi. Sync when you are back online.',
+    icon: ChartColumn,
+    title: 'Eight weeks at a glance',
+    desc: 'Compare weekly income and see your eight-week average.',
   },
 ]
 
@@ -277,7 +277,7 @@ export default function HomePage() {
                   'Tax set-asides',
                   'Booth rent tracking',
                   'Weekly stability score',
-                  'Offline mode',
+                  'Weekly income charts',
                   '2 AI insights per refresh',
                 ].map((item) => (
                   <li key={item} className="flex gap-3">
