@@ -9,14 +9,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { splitByPercentage } from '@/lib/jar-split'
 import { supabase } from '@/lib/supabase/client'
 import type { PlaidTransaction } from '@/hooks/usePlaidConnections'
 
 type Bucket = {
   id: string
   name: string
-  percentage?: number
-  current_balance?: number
+  percentage: number
+  priority: number
+  created_at: string
+  target_amount: number | null
 }
 
 type Props = {
@@ -49,12 +52,10 @@ export function PlaidTransactionReview({ userId, transactions, buckets, onAssign
   }
 
   const applyDefaultSplit = (transaction: PlaidTransaction) => {
-    const amount = Math.abs(transaction.amount)
+    const jars = buckets.filter(bucket => !bucket.target_amount && bucket.percentage > 0)
+    const split = splitByPercentage(Math.abs(transaction.amount), jars)
     const next: Record<string, string> = {}
-    buckets.forEach((bucket) => {
-      const percentage = Number(bucket.percentage ?? 0)
-      if (percentage > 0) next[bucket.id] = ((amount * percentage) / 100).toFixed(2)
-    })
+    for (const [id, share] of split) next[id] = share.toFixed(2)
     setIncomeSplits((current) => ({ ...current, [transaction.id]: next }))
   }
 

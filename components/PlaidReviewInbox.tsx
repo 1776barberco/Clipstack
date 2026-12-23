@@ -66,15 +66,8 @@ function TransactionRows({ transactions, empty }: { transactions: PlaidTransacti
 
 export function PlaidReviewInbox() {
   const { user } = useAuthContext()
-  const { buckets, getBucketBalance } = useBuckets(user?.id)
+  const { buckets } = useBuckets(user?.id)
   const { transactions, loading, syncing, reload, sync } = usePlaidConnections(user?.id)
-
-  const reviewBuckets = useMemo(() => buckets.map((bucket) => ({
-    id: bucket.id,
-    name: bucket.name,
-    percentage: bucket.percentage,
-    current_balance: getBucketBalance(bucket.id),
-  })), [buckets, getBucketBalance])
 
   const summary = useMemo(() => {
     const needsReview = transactions.filter((transaction) => transaction.review_status === 'needs_review' || transaction.review_status === 'pending')
@@ -152,7 +145,7 @@ export function PlaidReviewInbox() {
           <PlaidTransactionReview
             userId={user.id}
             transactions={transactions}
-            buckets={reviewBuckets}
+            buckets={buckets}
             onAssigned={reload}
           />
         </TabsContent>
