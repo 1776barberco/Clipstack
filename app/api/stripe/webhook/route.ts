@@ -98,6 +98,17 @@ async function getStoredSubscription(userId: string) {
   return data
 }
 
+async function isStillStored(userId: string, seen: StoredSubscription) {
+  const { data, error } = await getAdminSupabase()
+    .from('subscriptions')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('updated_at', seen.updated_at)
+
+  if (error) throw new Error(`Could not read the subscription: ${error.message}`)
+  return data.length > 0
+}
+
 async function retrieveIfKnown(stripe: Stripe, subscriptionId: string) {
   try {
     return await stripe.subscriptions.retrieve(subscriptionId)
@@ -112,7 +123,7 @@ const PRECEDENCE = { active: 2, trialing: 2, past_due: 1, canceled: 0, inactive:
 
 // There is one row per user. When a user has had several subscriptions, the row follows the one that
 // gives access, then the one that can still be paid, then the newest, whatever order the events come in.
-async function replacesStoredSubscription(stripe: Stripe, storedId: string | null | undefined, sub: Stripe.Subscription) {
+async function replacesStoredSubscription(stripe: Stripe, storedId: string | null, sub: Stripe.Subscription) {
   if (!storedId || storedId === sub.id) return true
 
   const stored = await retrieveIfKnown(stripe, storedId)
@@ -134,7 +145,10 @@ async function syncSubscription(stripe: Stripe, subscriptionId: string, checkout
     // The row is read before Stripe is asked, so that an older answer can never replace a newer one.
     const stored = await getStoredSubscription(userId)
     const sub = await stripe.subscriptions.retrieve(subscriptionId) as SubscriptionWithPeriods
-    if (!await replacesStoredSubscription(stripe, stored?.stripe_subscription_id, sub)) return
+    if (stored && !await replacesStoredSubscription(stripe, stored.stripe_subscription_id, sub)) {
+      if (await isStillStored(userId, stored)) return
+      continue
+    }
 
     const { periodStart, periodEnd } = getSubscriptionPeriod(sub)
     const saved = await saveSubscription(userId, stored, {

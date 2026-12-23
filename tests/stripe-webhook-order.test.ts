@@ -168,3 +168,25 @@ it.each([['sub_a', 'sub_b'], ['sub_b', 'sub_a']])('picks the same one of two sub
 
   expect(await stored()).toMatchObject({ stripe_subscription_id: 'sub_b' })
 })
+
+it('uses the older active subscription when the newer one is canceled while its event is being handled', async () => {
+  atStripe = { sub_old: subscription('sub_old', 'active', 1_780_000_000), sub_new: subscription('sub_new', 'active', 1_790_000_000) }
+  await checkoutCompleted('sub_new')
+
+  const retrieve = vi.mocked(stripe.subscriptions.retrieve)
+  const answer = retrieve.getMockImplementation()!
+  let overlapped = false
+  retrieve.mockImplementation((async (id: string) => {
+    const before = await answer(id)
+    if (id === 'sub_new' && !overlapped) {
+      overlapped = true
+      atStripe.sub_new = subscription('sub_new', 'canceled', 1_790_000_000)
+      await deliver('customer.subscription.deleted', atStripe.sub_new)
+    }
+    return before
+  }) as never)
+  await deliver('invoice.paid', { id: 'in_1', subscription: 'sub_old' })
+
+  expect(overlapped).toBe(true)
+  expect(await stored()).toMatchObject({ status: 'active', stripe_subscription_id: 'sub_old' })
+})
