@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
+import { format, parseISO, startOfWeek } from 'date-fns'
 import { supabase } from '@/lib/supabase/client'
 
 interface Insight {
@@ -67,9 +68,7 @@ export function useCoach(userId: string | undefined) {
       // Aggregate income by week
       const incomeByWeek: Record<string, { total: number; count: number }> = {}
       for (const entry of (incomeRes.data || [])) {
-        const d = new Date(entry.entry_date)
-        const ws = new Date(d); ws.setDate(ws.getDate() - ws.getDay())
-        const key = ws.toISOString().split('T')[0]
+        const key = format(startOfWeek(parseISO(entry.entry_date)), 'yyyy-MM-dd')
         if (!incomeByWeek[key]) incomeByWeek[key] = { total: 0, count: 0 }
         incomeByWeek[key].total += Number(entry.amount)
         incomeByWeek[key].count++
@@ -81,9 +80,7 @@ export function useCoach(userId: string | undefined) {
       // Aggregate expenses by week
       const expenseByWeek: Record<string, number> = {}
       for (const entry of (expenseRes.data || [])) {
-        const d = new Date(entry.entry_date)
-        const ws = new Date(d); ws.setDate(ws.getDate() - ws.getDay())
-        const key = ws.toISOString().split('T')[0]
+        const key = format(startOfWeek(parseISO(entry.entry_date)), 'yyyy-MM-dd')
         expenseByWeek[key] = (expenseByWeek[key] || 0) + Number(entry.amount)
       }
       const weeklyExpenses = Object.entries(expenseByWeek)
@@ -94,7 +91,7 @@ export function useCoach(userId: string | undefined) {
       const now = new Date()
       const weekStart = new Date(now); weekStart.setDate(weekStart.getDate() - weekStart.getDay()); weekStart.setHours(0,0,0,0)
       const currentWeekIncome = (incomeRes.data || [])
-        .filter((e: { entry_date: string; amount: number }) => new Date(e.entry_date) >= weekStart)
+        .filter((e: { entry_date: string; amount: number }) => parseISO(e.entry_date) >= weekStart)
         .reduce((sum: number, e: { amount: number }) => sum + Number(e.amount), 0)
       const recentWeeks = weeklyIncome.slice(0, 4)
       const fourWeekAvgIncome = recentWeeks.length > 0
