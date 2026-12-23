@@ -39,6 +39,113 @@ async function refreshAccountBalances(supabase: SupabaseClient, userId: string, 
   return accounts.length
 }
 
+const FOREIGN_KEY_VIOLATION = '23503'
+
+// The ids of a filter are sent in the address of the request, which has a length limit
+function inBatches(ids: string[]) {
+  return Array.from({ length: Math.ceil(ids.length / 200) }, (_, index) => ids.slice(index * 200, (index + 1) * 200))
+}
+
+async function deleteEntry(supabase: SupabaseClient, userId: string, table: 'expenses' | 'income_entries', id: string) {
+  const { error } = table === 'expenses'
+    ? await supabase.rpc('delete_expense_entry' as never, { p_expense_id: id, p_user_id: userId } as never)
+    : await supabase.rpc('delete_income_entry' as never, { p_income_entry_id: id, p_user_id: userId } as never)
+  if (!error) return
+
+  // Another sync that runs at the same time can have deleted it first
+  const { data: entry, error: entryError } = await supabase.from(table).select('id').eq('id', id).maybeSingle()
+  if (entryError || entry) throw error
+}
+
+// Everything goes by the id of the old entry. The user can assign the transaction again while a slower
+// sync is still here, and that new assignment has to stay. The entry is deleted last, because that also
+// clears its id from the rows: after a failure, the next sync still finds it. The new amount is saved
+// together with the status, so that an assignment made from here on uses it.
+async function undoAssignment(supabase: SupabaseClient, userId: string, review: { expense_id: string | null; income_entry_id: string | null }, amount: number) {
+  for (const [column, table] of [['expense_id', 'expenses'], ['income_entry_id', 'income_entries']] as const) {
+    const entryId = review[column]
+    if (!entryId) continue
+
+    const { error: reviewError } = await supabase
+      .from('plaid_transactions')
+      .update({ amount, review_status: 'needs_review', matched_bucket_id: null, assignment_note: null, assigned_at: null })
+      .eq(column, entryId)
+    if (reviewError) throw reviewError
+
+    const { error: allocationsError } = await supabase.from('plaid_transaction_allocations').delete().eq(column, entryId)
+    if (allocationsError) throw allocationsError
+
+    await deleteEntry(supabase, userId, table, entryId)
+  }
+}
+
+// The amount can change after a transaction was assigned, for example when a tip is added to a card
+// payment. The old amount is taken back out of the jars, and the user reviews the new one.
+async function reopenChangedAmounts(supabase: SupabaseClient, userId: string, transactions: Transaction[]) {
+  const amounts = new Map(transactions.map((transaction) => [transaction.transaction_id, transaction.amount]))
+  for (const { pending_transaction_id: pendingId, amount } of transactions) if (pendingId) amounts.set(pendingId, amount)
+
+  for (const plaidIds of inBatches(Array.from(amounts.keys()))) {
+    const { data: reviews, error } = await supabase
+      .from('plaid_transactions')
+      .select('plaid_transaction_id, amount, review_status, expense_id, income_entry_id')
+      .in('plaid_transaction_id', plaidIds)
+
+    if (error) throw error
+    for (const review of reviews) {
+      const amount = amounts.get(review.plaid_transaction_id)!
+      if (Number(review.amount) !== amount || review.review_status === 'needs_review') await undoAssignment(supabase, userId, review, amount)
+    }
+  }
+}
+
+// When a pending transaction posts, Plaid removes it and sends a new one with a new id. The review
+// moves to the new one, or the user would be asked again and the money would be counted twice.
+async function carryOverReviews(supabase: SupabaseClient, transactions: Transaction[]) {
+  const postedByPendingId = new Map(transactions.flatMap((transaction) =>
+    transaction.pending_transaction_id ? [[transaction.pending_transaction_id, transaction.transaction_id] as const] : []))
+  for (const pendingIds of inBatches(Array.from(postedByPendingId.keys()))) {
+    const { data: reviewed, error: reviewedError } = await supabase
+      .from('plaid_transactions')
+      .select('id, plaid_transaction_id, transaction_type, review_status, income_entry_id, expense_id, matched_bucket_id, assignment_note, assigned_at')
+      .in('plaid_transaction_id', pendingIds)
+      .neq('review_status', 'needs_review')
+
+    if (reviewedError) throw reviewedError
+
+    for (const { id: pendingId, plaid_transaction_id: pendingPlaidId, ...review } of reviewed ?? []) {
+      const { data: posted, error: postedError } = await supabase
+        .from('plaid_transactions')
+        .select('id')
+        .eq('plaid_transaction_id', postedByPendingId.get(pendingPlaidId)!)
+        .single()
+
+      if (postedError) throw postedError
+
+      const { error: allocationsError } = await supabase
+        .from('plaid_transaction_allocations')
+        .update({ plaid_transaction_id: posted.id })
+        .eq('plaid_transaction_id', pendingId)
+
+      if (allocationsError) throw allocationsError
+
+      const { error: reviewError } = await supabase
+        .from('plaid_transactions')
+        .update(review)
+        .eq('id', posted.id)
+        .eq('review_status', 'needs_review')
+
+      if (reviewError?.code === FOREIGN_KEY_VIOLATION) {
+        // Another sync has just taken the entry back, so there is nothing left to move
+        const { error: leftoverError } = await supabase.from('plaid_transaction_allocations').delete().eq('plaid_transaction_id', posted.id)
+        if (leftoverError) throw leftoverError
+      } else if (reviewError) {
+        throw reviewError
+      }
+    }
+  }
+}
+
 async function syncItem(supabase: SupabaseClient, userId: string, item: { id: string; access_token: string; transactions_cursor: string | null }) {
   let cursor = item.transactions_cursor ?? undefined
   let hasMore = true
@@ -110,11 +217,15 @@ async function syncItem(supabase: SupabaseClient, userId: string, item: { id: st
       }]
     })
 
+    await reopenChangedAmounts(supabase, userId, allTransactions)
+
     const { error: upsertError } = await supabase
       .from('plaid_transactions')
       .upsert(transactionRows, { onConflict: 'plaid_transaction_id' })
 
     if (upsertError) throw upsertError
+
+    await carryOverReviews(supabase, allTransactions)
   }
 
   if (removed.length) {
