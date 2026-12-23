@@ -123,9 +123,48 @@ it('keeps an active subscription when a newer one fails', async () => {
 })
 
 it('replaces a stored subscription that Stripe does not know', async () => {
-  await db.query(`INSERT INTO subscriptions (user_id, status, stripe_customer_id, stripe_subscription_id) VALUES ($1, 'active', 'cus_test', 'sub_test_mode')`, [ANN])
+  await db.query(`INSERT INTO subscriptions (user_id, status, stripe_customer_id, stripe_subscription_id, updated_at) VALUES ($1, 'active', 'cus_test', 'sub_test_mode', '2026-12-01')`, [ANN])
   atStripe = { sub_1: subscription('sub_1', 'past_due') }
   await checkoutCompleted('sub_1')
 
   expect(await stored()).toMatchObject({ status: 'past_due', stripe_subscription_id: 'sub_1' })
+})
+
+it('keeps a new subscription that is saved while an event for an older one is being handled', async () => {
+  atStripe = {
+    sub_oldest: subscription('sub_oldest', 'canceled', 1_770_000_000),
+    sub_old: subscription('sub_old', 'canceled', 1_780_000_000),
+    sub_new: subscription('sub_new', 'active', 1_790_000_000),
+  }
+  await checkoutCompleted('sub_oldest')
+
+  const retrieve = vi.mocked(stripe.subscriptions.retrieve)
+  const answer = retrieve.getMockImplementation()!
+  let overlapped = false
+  retrieve.mockImplementation((async (id: string) => {
+    if (id === 'sub_oldest' && !overlapped) {
+      overlapped = true
+      await checkoutCompleted('sub_new')
+    }
+    return answer(id)
+  }) as never)
+  await deliver('invoice.paid', { id: 'in_1', subscription: 'sub_old' })
+
+  expect(overlapped).toBe(true)
+  expect(await stored()).toMatchObject({ status: 'active', stripe_subscription_id: 'sub_new' })
+})
+
+it('saves the first subscription when two events for it overlap', async () => {
+  atStripe = { sub_1: subscription('sub_1', 'active') }
+  await Promise.all([checkoutCompleted('sub_1'), deliver('invoice.paid', { id: 'in_1', subscription: 'sub_1' })])
+
+  expect(await stored()).toMatchObject({ status: 'active', stripe_subscription_id: 'sub_1' })
+})
+
+it.each([['sub_a', 'sub_b'], ['sub_b', 'sub_a']])('picks the same one of two subscriptions from the same second: %s, then %s', async (first, second) => {
+  atStripe = { sub_a: subscription('sub_a', 'active'), sub_b: subscription('sub_b', 'active') }
+  await checkoutCompleted(first)
+  await checkoutCompleted(second)
+
+  expect(await stored()).toMatchObject({ stripe_subscription_id: 'sub_b' })
 })

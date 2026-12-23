@@ -40,8 +40,15 @@ function getAdminSupabase() {
   return createClient(url, serviceKey)
 }
 
-async function upsertSubscription(
+type StoredSubscription = { stripe_subscription_id: string | null; updated_at: string }
+
+const UNIQUE_VIOLATION = '23505'
+
+// Two events can be handled at the same time. This saves nothing and answers false when the row
+// is no longer the one that was seen.
+async function saveSubscription(
   userId: string,
+  seen: StoredSubscription | null,
   data: {
     stripe_customer_id?: string
     stripe_subscription_id?: string
@@ -52,13 +59,18 @@ async function upsertSubscription(
     cancel_at_period_end?: boolean
   }
 ) {
-  const { error } = await getAdminSupabase()
-    .from('subscriptions')
-    .upsert({ user_id: userId, ...data, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+  const table = getAdminSupabase().from('subscriptions')
+  const values = { ...data, updated_at: new Date().toISOString() }
+  const { data: saved, error } = seen
+    ? await table.update(values).eq('user_id', userId).eq('updated_at', seen.updated_at).select('id')
+    : await table.insert({ user_id: userId, ...values }).select('id')
+
+  if (!seen && error?.code === UNIQUE_VIOLATION) return false
 
   // supabase-js reports a failure instead of throwing. Without this the webhook answers 200
   // and Stripe never sends the event again.
   if (error) throw new Error(`Could not save the subscription: ${error.message}`)
+  return saved.length > 0
 }
 
 function toStoredStatus(status: Stripe.Subscription.Status) {
@@ -75,15 +87,15 @@ function toStoredStatus(status: Stripe.Subscription.Status) {
   }
 }
 
-async function getStoredSubscriptionId(userId: string) {
+async function getStoredSubscription(userId: string) {
   const { data, error } = await getAdminSupabase()
     .from('subscriptions')
-    .select('stripe_subscription_id')
+    .select('stripe_subscription_id, updated_at')
     .eq('user_id', userId)
-    .maybeSingle()
+    .maybeSingle<StoredSubscription>()
 
   if (error) throw new Error(`Could not read the subscription: ${error.message}`)
-  return data?.stripe_subscription_id as string | null | undefined
+  return data
 }
 
 async function retrieveIfKnown(stripe: Stripe, subscriptionId: string) {
@@ -100,37 +112,45 @@ const PRECEDENCE = { active: 2, trialing: 2, past_due: 1, canceled: 0, inactive:
 
 // There is one row per user. When a user has had several subscriptions, the row follows the one that
 // gives access, then the one that can still be paid, then the newest, whatever order the events come in.
-async function replacesStoredSubscription(stripe: Stripe, userId: string, sub: Stripe.Subscription) {
-  const storedId = await getStoredSubscriptionId(userId)
+async function replacesStoredSubscription(stripe: Stripe, storedId: string | null | undefined, sub: Stripe.Subscription) {
   if (!storedId || storedId === sub.id) return true
 
   const stored = await retrieveIfKnown(stripe, storedId)
   if (!stored) return true
 
   const difference = PRECEDENCE[toStoredStatus(sub.status)] - PRECEDENCE[toStoredStatus(stored.status)]
-  return difference === 0 ? sub.created > stored.created : difference > 0
+  if (difference !== 0) return difference > 0
+  return sub.created === stored.created ? sub.id > stored.id : sub.created > stored.created
 }
 
 // Stripe does not deliver events in order and can deliver them again days later, so an event
 // only says which subscription changed. What gets saved is what Stripe holds right now.
 async function syncSubscription(stripe: Stripe, subscriptionId: string, checkoutUserId?: string) {
-  const sub = await stripe.subscriptions.retrieve(subscriptionId) as SubscriptionWithPeriods
-  const userId = sub.metadata?.user_id ?? checkoutUserId
+  const { metadata } = await stripe.subscriptions.retrieve(subscriptionId)
+  const userId = metadata?.user_id ?? checkoutUserId
   if (!userId) return
 
-  if (!await replacesStoredSubscription(stripe, userId, sub)) return
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // The row is read before Stripe is asked, so that an older answer can never replace a newer one.
+    const stored = await getStoredSubscription(userId)
+    const sub = await stripe.subscriptions.retrieve(subscriptionId) as SubscriptionWithPeriods
+    if (!await replacesStoredSubscription(stripe, stored?.stripe_subscription_id, sub)) return
 
-  const { periodStart, periodEnd } = getSubscriptionPeriod(sub)
+    const { periodStart, periodEnd } = getSubscriptionPeriod(sub)
+    const saved = await saveSubscription(userId, stored, {
+      stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
+      stripe_subscription_id: sub.id,
+      status: toStoredStatus(sub.status),
+      current_period_start: periodStart ? new Date(periodStart * 1000).toISOString() : new Date().toISOString(),
+      current_period_end: periodEnd ? new Date(periodEnd * 1000).toISOString() : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      trial_end: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,
+      cancel_at_period_end: sub.cancel_at_period_end ?? false,
+    })
+    if (saved) return
+  }
 
-  await upsertSubscription(userId, {
-    stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
-    stripe_subscription_id: sub.id,
-    status: toStoredStatus(sub.status),
-    current_period_start: periodStart ? new Date(periodStart * 1000).toISOString() : new Date().toISOString(),
-    current_period_end: periodEnd ? new Date(periodEnd * 1000).toISOString() : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-    trial_end: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,
-    cancel_at_period_end: sub.cancel_at_period_end ?? false,
-  })
+  // Answers 500, so Stripe sends the event again later
+  throw new Error('The subscription kept changing while it was being saved')
 }
 
 export async function POST(request: NextRequest) {
