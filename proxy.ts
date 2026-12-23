@@ -57,7 +57,7 @@ export async function proxy(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser()
 
-  const publicPaths = ['/', '/login', '/api/auth', '/api/coach', '/api/stripe/webhook', '/onboarding', '/reset-password', '/privacy', '/terms', '/blog']
+  const publicPaths = ['/', '/login', '/api/auth', '/api/coach', '/api/stripe/webhook', '/api/plaid/webhook', '/api/cron/daily-reminders', '/onboarding', '/reset-password', '/privacy', '/terms', '/blog']
   const isPublicPath = publicPaths.some((path) => {
     if (path === '/') return request.nextUrl.pathname === '/'
     return request.nextUrl.pathname.startsWith(path)
