@@ -98,6 +98,31 @@ async function getStoredSubscriptionId(userId: string) {
   return data?.stripe_subscription_id as string | null | undefined
 }
 
+async function retrieveIfKnown(stripe: Stripe, subscriptionId: string) {
+  try {
+    return await stripe.subscriptions.retrieve(subscriptionId)
+  } catch (error) {
+    // For example a test mode subscription after the switch to live mode
+    if ((error as Stripe.errors.StripeError).code === 'resource_missing') return null
+    throw error
+  }
+}
+
+const PRECEDENCE = { active: 2, trialing: 2, past_due: 1, canceled: 0, inactive: 0 }
+
+// There is one row per user. When a user has had several subscriptions, the row follows the one that
+// gives access, then the one that can still be paid, then the newest, whatever order the events come in.
+async function replacesStoredSubscription(stripe: Stripe, userId: string, sub: Stripe.Subscription) {
+  const storedId = await getStoredSubscriptionId(userId)
+  if (!storedId || storedId === sub.id) return true
+
+  const stored = await retrieveIfKnown(stripe, storedId)
+  if (!stored) return true
+
+  const difference = PRECEDENCE[toStoredStatus(sub.status)] - PRECEDENCE[toStoredStatus(stored.status)]
+  return difference === 0 ? sub.created > stored.created : difference > 0
+}
+
 // Stripe does not deliver events in order and can deliver them again days later, so an event
 // only says which subscription changed. What gets saved is what Stripe holds right now.
 async function syncSubscription(stripe: Stripe, subscriptionId: string, checkoutUserId?: string) {
@@ -105,20 +130,14 @@ async function syncSubscription(stripe: Stripe, subscriptionId: string, checkout
   const userId = sub.metadata?.user_id ?? checkoutUserId
   if (!userId) return
 
-  const status = toStoredStatus(sub.status)
-
-  // There is one row per user. A subscription that gives no access must not replace another one.
-  if (status !== 'active' && status !== 'trialing') {
-    const storedId = await getStoredSubscriptionId(userId)
-    if (storedId && storedId !== sub.id) return
-  }
+  if (!await replacesStoredSubscription(stripe, userId, sub)) return
 
   const { periodStart, periodEnd } = getSubscriptionPeriod(sub)
 
   await upsertSubscription(userId, {
     stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
     stripe_subscription_id: sub.id,
-    status,
+    status: toStoredStatus(sub.status),
     current_period_start: periodStart ? new Date(periodStart * 1000).toISOString() : new Date().toISOString(),
     current_period_end: periodEnd ? new Date(periodEnd * 1000).toISOString() : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     trial_end: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,

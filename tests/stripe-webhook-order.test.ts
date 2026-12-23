@@ -14,8 +14,8 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: () => fakeSupabase(db, {
 
 const { POST } = await import('@/app/api/stripe/webhook/route')
 
-const subscription = (id: string, status: string) => ({
-  id, object: 'subscription', status, customer: `cus_of_${id}`, metadata: { user_id: ANN },
+const subscription = (id: string, status: string, created = 1_780_000_000) => ({
+  id, object: 'subscription', status, created, customer: `cus_of_${id}`, metadata: { user_id: ANN },
   trial_end: null, cancel_at_period_end: false,
   items: { data: [{ current_period_start: 1_790_000_000, current_period_end: 1_792_000_000 }] },
 })
@@ -41,7 +41,10 @@ const stored = async () =>
 
 beforeEach(async () => {
   vi.stubEnv('STRIPE_WEBHOOK_SECRET', SIGNING_SECRET)
-  vi.spyOn(stripe.subscriptions, 'retrieve').mockImplementation((async (id: string) => atStripe[id]) as never)
+  vi.spyOn(stripe.subscriptions, 'retrieve').mockImplementation((async (id: string) => {
+    if (!atStripe[id]) throw new Stripe.errors.StripeInvalidRequestError({ code: 'resource_missing', message: `No such subscription: ${id}` } as never)
+    return atStripe[id]
+  }) as never)
   vi.spyOn(console, 'log').mockImplementation(() => undefined)
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
   db = await createDatabase()
@@ -92,4 +95,37 @@ it('moves to a second subscription once that one is active', async () => {
   await deliver('customer.subscription.updated', atStripe.sub_new)
 
   expect(await stored()).toMatchObject({ status: 'active', stripe_subscription_id: 'sub_new' })
+})
+
+it('keeps the newer of two active subscriptions when an event for the older one arrives late', async () => {
+  atStripe = { sub_old: subscription('sub_old', 'active', 1_780_000_000), sub_new: subscription('sub_new', 'active', 1_790_000_000) }
+  await checkoutCompleted('sub_old')
+  await checkoutCompleted('sub_new')
+  await deliver('invoice.paid', { id: 'in_1', subscription: 'sub_old' })
+
+  expect(await stored()).toMatchObject({ stripe_subscription_id: 'sub_new', stripe_customer_id: 'cus_of_sub_new' })
+})
+
+it('records a newer subscription with a failed payment over a canceled one', async () => {
+  atStripe = { sub_old: subscription('sub_old', 'canceled', 1_780_000_000), sub_new: subscription('sub_new', 'past_due', 1_790_000_000) }
+  await checkoutCompleted('sub_old')
+  await checkoutCompleted('sub_new')
+
+  expect(await stored()).toEqual({ status: 'past_due', stripe_subscription_id: 'sub_new', stripe_customer_id: 'cus_of_sub_new' })
+})
+
+it('keeps an active subscription when a newer one fails', async () => {
+  atStripe = { sub_old: subscription('sub_old', 'active', 1_780_000_000), sub_new: subscription('sub_new', 'past_due', 1_790_000_000) }
+  await checkoutCompleted('sub_old')
+  await checkoutCompleted('sub_new')
+
+  expect(await stored()).toMatchObject({ status: 'active', stripe_subscription_id: 'sub_old' })
+})
+
+it('replaces a stored subscription that Stripe does not know', async () => {
+  await db.query(`INSERT INTO subscriptions (user_id, status, stripe_customer_id, stripe_subscription_id) VALUES ($1, 'active', 'cus_test', 'sub_test_mode')`, [ANN])
+  atStripe = { sub_1: subscription('sub_1', 'past_due') }
+  await checkoutCompleted('sub_1')
+
+  expect(await stored()).toMatchObject({ status: 'past_due', stripe_subscription_id: 'sub_1' })
 })
