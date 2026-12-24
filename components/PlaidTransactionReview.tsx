@@ -65,21 +65,26 @@ export function ReviewToggle({ transaction, onChanged, disabled }: {
 async function recordedOnAnotherAccount(transaction: PlaidTransaction) {
   const { user_id, plaid_account_id, date, amount, merchant_name, name } = transaction
   const label = merchant_name ?? name
+  const dates = [-1, 0, 1].map(day => new Date(Date.parse(date) + day * 86400000).toISOString().slice(0, 10))
   const active = await supabase.from('plaid_transactions').select('amount,merchant_name,name')
-    .eq('user_id', user_id).neq('plaid_account_id', plaid_account_id).eq('date', date)
+    .eq('user_id', user_id).neq('plaid_account_id', plaid_account_id).in('date', dates)
     .in('review_status', ['assigned', 'reviewed']).eq('transaction_type', transaction.transaction_type)
   if (active.error) throw active.error
   if (active.data.some((row: Pick<PlaidTransaction, 'amount' | 'merchant_name' | 'name'>) => Number(row.amount) === Number(amount) || (row.merchant_name ?? row.name) === label)) return true
 
   // The old feed is gone after disconnect, but the linked ledger entry keeps its date and label.
   const income = transaction.transaction_type === 'income'
-  const prior = await supabase.from(income ? 'income_entries' : 'expenses').select('id')
-    .eq('user_id', user_id).eq('entry_date', date)
-    .in(income ? 'source' : 'description', income ? [label] : [label, 'Synced expense: ' + label])
-  if (prior.error) throw prior.error
-  if (!prior.data.length) return false
+  const labels = income ? [label] : [label, 'Synced expense: ' + label]
+  const ids: string[] = []
+  for (const value of labels) {
+    const prior = await supabase.from(income ? 'income_entries' : 'expenses').select('id')
+      .eq('user_id', user_id).eq('entry_date', date).eq(income ? 'source' : 'description', value)
+    if (prior.error) throw prior.error
+    ids.push(...prior.data.map((row: { id: string }) => row.id))
+  }
+  if (!ids.length) return false
   const saved = await supabase.from('disconnected_reviews').select('transaction_id')
-    .eq('user_id', user_id).in(income ? 'income_entry_id' : 'expense_id', prior.data.map((row: { id: string }) => row.id)).limit(1)
+    .eq('user_id', user_id).in(income ? 'income_entry_id' : 'expense_id', ids).limit(1)
   if (saved.error) throw saved.error
   return saved.data.length > 0
 }
