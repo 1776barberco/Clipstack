@@ -135,7 +135,7 @@ Default allocation (customizable):
 
 In **Needs review**, choose **Ignore** to leave an entry out of your jars. Open **All** and choose **Undo** to review it again. A pending entry stays ignored when it posts for the same amount. If the amount changes, check it again.
 
-When a reconnected bank sends a new reference for an amount already recorded, the inbox asks before adding it to your jars. Choose **Ignore** for the same payment or **Record separately** for a different one. The earlier entry stays in your history either way.
+When you link a bank again, the inbox asks about possible repeats before changing your jars, even if you kept the earlier connection. A familiar payment can also trigger the question if its amount changed. Choose **Ignore** for the same payment or **Record separately** for a different one. The earlier entry stays in your history either way.
 
 ## Offline use
 

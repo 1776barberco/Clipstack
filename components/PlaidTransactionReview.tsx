@@ -62,6 +62,28 @@ export function ReviewToggle({ transaction, onChanged, disabled }: {
   )
 }
 
+async function recordedOnAnotherAccount(transaction: PlaidTransaction) {
+  const { user_id, plaid_account_id, date, amount, merchant_name, name } = transaction
+  const label = merchant_name ?? name
+  const active = await supabase.from('plaid_transactions').select('amount,merchant_name,name')
+    .eq('user_id', user_id).neq('plaid_account_id', plaid_account_id).eq('date', date)
+    .in('review_status', ['assigned', 'reviewed']).eq('transaction_type', transaction.transaction_type)
+  if (active.error) throw active.error
+  if (active.data.some((row: Pick<PlaidTransaction, 'amount' | 'merchant_name' | 'name'>) => Number(row.amount) === Number(amount) || (row.merchant_name ?? row.name) === label)) return true
+
+  // The old feed is gone after disconnect, but the linked ledger entry keeps its date and label.
+  const income = transaction.transaction_type === 'income'
+  const prior = await supabase.from(income ? 'income_entries' : 'expenses').select('id')
+    .eq('user_id', user_id).eq('entry_date', date)
+    .in(income ? 'source' : 'description', income ? [label] : [label, 'Synced expense: ' + label])
+  if (prior.error) throw prior.error
+  if (!prior.data.length) return false
+  const saved = await supabase.from('disconnected_reviews').select('transaction_id')
+    .eq('user_id', user_id).in(income ? 'income_entry_id' : 'expense_id', prior.data.map((row: { id: string }) => row.id)).limit(1)
+  if (saved.error) throw saved.error
+  return saved.data.length > 0
+}
+
 export function PlaidTransactionReview({ userId, transactions, buckets, onAssigned }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [expenseBuckets, setExpenseBuckets] = useState<Record<string, string>>({})
@@ -110,13 +132,16 @@ export function PlaidTransactionReview({ userId, transactions, buckets, onAssign
     }
     const { data, error } = await supabase.from('disconnected_reviews')
       .select('amount').eq('user_id', userId).eq('amount', transaction.amount).limit(1)
-    if (error || data?.length) {
-      setBusyId(null)
-      if (error) toast.error('Could not check earlier reviews. Please try again.')
-      else setPossibleRepeat(transaction)
-      return false
+    try {
+      if (error) throw error
+      const repeat = data?.length || (transaction.plaid_account_id && await recordedOnAnotherAccount(transaction))
+      if (!repeat) return true
+      setPossibleRepeat(transaction)
+    } catch {
+      toast.error('Could not check earlier reviews. Please try again.')
     }
-    return true
+    setBusyId(null)
+    return false
   }
 
   const assignIncome = async (transaction: PlaidTransaction) => {
@@ -230,7 +255,7 @@ export function PlaidTransactionReview({ userId, transactions, buckets, onAssign
                   {possibleRepeat === transaction && (
                     <div role="alert" className="w-full space-y-2 text-sm">
                       <p>
-                        You already recorded {money(transaction.amount)} from a disconnected bank.
+                        This entry may match a payment you already recorded.
                         Ignore this entry if it’s the same payment. Record it separately only if it’s a different payment.
                       </p>
                       <Button size="sm" variant="outline" disabled={busyId !== null}
