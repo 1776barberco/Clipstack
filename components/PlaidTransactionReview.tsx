@@ -31,10 +31,43 @@ type Props = {
 
 const money = (amount: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(Math.abs(amount || 0))
 
+export function ReviewToggle({ transaction, onChanged, disabled }: {
+  transaction: PlaidTransaction
+  onChanged?: Props['onAssigned']
+  disabled?: boolean
+}) {
+  const [saving, setSaving] = useState(false)
+  const undo = transaction.review_status === 'ignored'
+  const toggle = async () => {
+    setSaving(true)
+    try {
+      const { error } = await supabase.from('plaid_transactions')
+        .update({ review_status: undo ? 'needs_review' : 'ignored' })
+        .eq('id', transaction.id)
+        .eq('user_id', transaction.user_id)
+        .eq('review_status', transaction.review_status)
+        .eq('amount', transaction.amount)
+        .select('id').single()
+      if (error) toast.error('Could not change this review. Check the latest transaction.')
+      else toast.success(undo ? 'Back in Needs review' : 'Ignored. Undo in All.')
+      await onChanged?.()
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <Button type="button" variant="outline" size="sm" disabled={disabled || saving} onClick={toggle}>
+      {undo ? 'Undo' : 'Ignore'}
+    </Button>
+  )
+}
+
 export function PlaidTransactionReview({ userId, transactions, buckets, onAssigned }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [expenseBuckets, setExpenseBuckets] = useState<Record<string, string>>({})
   const [incomeSplits, setIncomeSplits] = useState<Record<string, Record<string, string>>>({})
+
+  const [possibleRepeat, setPossibleRepeat] = useState<PlaidTransaction | null>(null)
 
   const needsReview = useMemo(
     () => transactions.filter((transaction) => transaction.review_status === 'needs_review' || transaction.review_status === 'pending'),
@@ -59,6 +92,33 @@ export function PlaidTransactionReview({ userId, transactions, buckets, onAssign
     setIncomeSplits((current) => ({ ...current, [transaction.id]: next }))
   }
 
+  // A new bank ID is not proof that an equal payment is the same one.
+  const checkReview = async (transaction: PlaidTransaction) => {
+    setBusyId(transaction.id)
+    const { data: current, error: readError } = await supabase.from('plaid_transactions')
+      .select('id').eq('user_id', userId).eq('id', transaction.id)
+      .eq('review_status', transaction.review_status).eq('amount', transaction.amount).single()
+    if (readError || !current) {
+      setBusyId(null)
+      toast.error('This review changed. Check the latest transaction.')
+      await onAssigned?.()
+      return false
+    }
+    if (possibleRepeat === transaction) {
+      setPossibleRepeat(null)
+      return true
+    }
+    const { data, error } = await supabase.from('disconnected_reviews')
+      .select('amount').eq('user_id', userId).eq('amount', transaction.amount).limit(1)
+    if (error || data?.length) {
+      setBusyId(null)
+      if (error) toast.error('Could not check earlier reviews. Please try again.')
+      else setPossibleRepeat(transaction)
+      return false
+    }
+    return true
+  }
+
   const assignIncome = async (transaction: PlaidTransaction) => {
     const allocations: Record<string, number> = {}
     Object.entries(incomeSplits[transaction.id] ?? {}).forEach(([bucketId, value]) => {
@@ -71,7 +131,7 @@ export function PlaidTransactionReview({ userId, transactions, buckets, onAssign
       return
     }
 
-    setBusyId(transaction.id)
+    if (!(await checkReview(transaction))) return
     const { error } = await supabase.rpc('assign_plaid_income_to_buckets', {
       p_user_id: userId,
       p_transaction_id: transaction.id,
@@ -98,7 +158,7 @@ export function PlaidTransactionReview({ userId, transactions, buckets, onAssign
       return
     }
 
-    setBusyId(transaction.id)
+    if (!(await checkReview(transaction))) return
     const response = await fetch('/api/plaid/assign-expense', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -166,7 +226,23 @@ export function PlaidTransactionReview({ userId, transactions, buckets, onAssign
                   <p className={isIncome ? 'font-bold text-emerald-700' : 'font-bold text-red-600'}>{money(transaction.amount)}</p>
                 </div>
 
-                {isIncome ? (
+                <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                  {possibleRepeat === transaction && (
+                    <div role="alert" className="w-full space-y-2 text-sm">
+                      <p>
+                        You already recorded {money(transaction.amount)} from a disconnected bank.
+                        Ignore this entry if it’s the same payment. Record it separately only if it’s a different payment.
+                      </p>
+                      <Button size="sm" variant="outline" disabled={busyId !== null}
+                        onClick={() => isIncome ? assignIncome(transaction) : assignExpense(transaction)}>
+                        Record separately
+                      </Button>
+                    </div>
+                  )}
+                  <ReviewToggle transaction={transaction} disabled={busyId !== null} onChanged={onAssigned} />
+                </div>
+
+                {possibleRepeat === transaction ? null : isIncome ? (
                   <div className="mt-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <Label>Split income into jars</Label>
@@ -189,7 +265,7 @@ export function PlaidTransactionReview({ userId, transactions, buckets, onAssign
                     </div>
                     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                       <span>Allocated: {money(splitTotal)} / {money(transaction.amount)}</span>
-                      <Button size="sm" onClick={() => assignIncome(transaction)} disabled={busyId === transaction.id}>
+                      <Button size="sm" onClick={() => assignIncome(transaction)} disabled={busyId !== null}>
                         <CheckCircle2 className="mr-1 h-4 w-4" /> Assign income
                       </Button>
                     </div>
@@ -209,7 +285,7 @@ export function PlaidTransactionReview({ userId, transactions, buckets, onAssign
                         </SelectContent>
                       </Select>
                     </div>
-                    <Button onClick={() => assignExpense(transaction)} disabled={busyId === transaction.id}>
+                    <Button onClick={() => assignExpense(transaction)} disabled={busyId !== null}>
                       Subtract from jar
                     </Button>
                   </div>

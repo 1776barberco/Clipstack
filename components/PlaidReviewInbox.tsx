@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { PlaidTransactionReview } from '@/components/PlaidTransactionReview'
+import { PlaidTransactionReview, ReviewToggle } from '@/components/PlaidTransactionReview'
 import { useAuthContext } from '@/providers/AuthProvider'
 import { useBuckets } from '@/hooks/useBuckets'
 import { type PlaidTransaction, usePlaidConnections } from '@/hooks/usePlaidConnections'
@@ -23,7 +23,11 @@ function statusLabel(status: PlaidTransaction['review_status']) {
   return 'Ignored'
 }
 
-function TransactionRows({ transactions, empty }: { transactions: PlaidTransaction[]; empty: string }) {
+function TransactionRows({ transactions, empty, reload }: {
+  transactions: PlaidTransaction[]
+  empty: string
+  reload?: () => Promise<void>
+}) {
   if (transactions.length === 0) {
     return (
       <div className="rounded-lg border border-dashed bg-muted/30 p-6 text-center text-sm text-muted-foreground">
@@ -52,6 +56,9 @@ function TransactionRows({ transactions, empty }: { transactions: PlaidTransacti
               </div>
             </div>
             <div className="flex items-center justify-between gap-3 sm:justify-end">
+              {transaction.review_status === 'ignored' && (
+                <ReviewToggle transaction={transaction} onChanged={reload} />
+              )}
               <Badge variant={transaction.review_status === 'ignored' ? 'outline' : 'secondary'}>{statusLabel(transaction.review_status)}</Badge>
               <p className={`min-w-20 text-right text-sm font-bold ${amount >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
                 {amount >= 0 ? '+' : '-'}{money(amount)}
@@ -153,7 +160,7 @@ export function PlaidReviewInbox() {
           <TransactionRows transactions={summary.reviewed} empty="No reviewed Plaid transactions yet." />
         </TabsContent>
         <TabsContent value="all">
-          <TransactionRows transactions={transactions} empty="No synced Plaid transactions yet." />
+          <TransactionRows transactions={transactions} reload={reload} empty="No synced Plaid transactions yet." />
         </TabsContent>
       </Tabs>
     </div>

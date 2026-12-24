@@ -494,3 +494,14 @@ it('restores a known review through two reconnects and reverses the shared entry
   expect(await stored()).toEqual([])
   expect(await jarBalances(db, ANN)).toEqual({ Rent: 0 })
 })
+
+it.each([25, 30])('keeps Ignore on posting only for the reviewed amount (%s)', async amount => {
+  await db.exec("UPDATE plaid_transactions SET review_status = 'ignored'")
+  plaid.transactionsSync.mockResolvedValueOnce(page([transaction('posted-1', {
+    amount, pending_transaction_id: 'pending-1',
+  })], ['pending-1']))
+  expect((await sync()).status).toBe(200)
+  expect(await stored()).toEqual([{
+    plaid_transaction_id: 'posted-1', review_status: amount === 25 ? 'ignored' : 'needs_review', expense_id: null,
+  }])
+})

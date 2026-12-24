@@ -131,6 +131,12 @@ Default allocation (customizable):
 - **Savings** (15%) - Emergency fund, goals
 - **Fun** (10%) - Personal spending
 
+## Reviewing bank entries
+
+In **Needs review**, choose **Ignore** to leave an entry out of your jars. Open **All** and choose **Undo** to review it again. A pending entry stays ignored when it posts for the same amount. If the amount changes, check it again.
+
+When a reconnected bank sends a new reference for an amount already recorded, the inbox asks before adding it to your jars. Choose **Ignore** for the same payment or **Record separately** for a different one. The earlier entry stays in your history either way.
+
 ## Offline use
 
 The app shows when you lose your connection. You must be online to save income or expenses.

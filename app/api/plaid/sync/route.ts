@@ -95,7 +95,15 @@ async function reopenChangedAmounts(supabase: SupabaseClient, userId: string, tr
     if (error) throw error
     for (const review of reviews) {
       const amount = amounts.get(review.plaid_transaction_id)!
-      if (Number(review.amount) !== amount || review.review_status === 'needs_review') await undoAssignment(supabase, userId, review, amount)
+      if (review.review_status === 'ignored' && Number(review.amount) !== amount) {
+        const { error } = await supabase.from('plaid_transactions')
+          .update({ review_status: 'needs_review' })
+          .eq('user_id', userId).eq('plaid_transaction_id', review.plaid_transaction_id)
+          .eq('review_status', 'ignored').eq('amount', review.amount)
+        if (error) throw error
+      } else if (Number(review.amount) !== amount || review.review_status === 'needs_review') {
+        await undoAssignment(supabase, userId, review, amount)
+      }
     }
   }
 }
